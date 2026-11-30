@@ -483,6 +483,9 @@ TransactionPool.prototype.processUnconfirmedTransaction = function (transaction,
     return setImmediate(cb, 'Transaction is already processed: ' + transaction.id);
   }
 
+  // Inclusion metadata belongs to the block pipeline, not to pool submissions.
+  delete transaction.blockId;
+
   if (transaction.bundled) {
     return self.queueTransaction(transaction, cb);
   }

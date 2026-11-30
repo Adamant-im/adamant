@@ -350,7 +350,8 @@ Process.prototype.generateBlock = function (keypair, timestamp, cb) {
       if (library.logic.transaction.ready(transaction, sender)) {
         // Verify transaction
         library.logic.transaction.verify(transaction, sender, function (err) {
-          ready.push(transaction);
+          // Block verification assigns blockId. Keep it off the pooled copy.
+          ready.push({ ...transaction });
           return setImmediate(cb);
         });
       } else {

@@ -398,6 +398,15 @@ describe('TransactionPool', () => {
       });
     });
 
+    it('should keep inclusion metadata out of the transaction pool', (done) => {
+      const submission = { ...tx('a', 10), blockId: '123' };
+      transactionPool.processUnconfirmedTransaction(submission, false, (err) => {
+        expect(err).to.not.exist;
+        expect(transactionPool.getQueuedTransaction('a')).to.not.have.property('blockId');
+        done();
+      });
+    });
+
     it('should apply a pooled transaction only once', (done) => {
       fill([tx('a', 10)], () => {
         expect(ledger).to.equal(990);

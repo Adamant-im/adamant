@@ -292,6 +292,12 @@ DApp.prototype.undo = function (trs, block, sender, cb) {
  * @return {setImmediateCallback} cb|errors
  */
 DApp.prototype.applyUnconfirmed = function (trs, sender, cb) {
+  // The reservation coordinates pending submissions only. Blocks have their
+  // own validation and apply no unconfirmed DApp asset state.
+  if (trs.blockId) {
+    return setImmediate(cb);
+  }
+
   if (__private.unconfirmedNames[trs.asset.dapp.name]) {
     return setImmediate(cb, 'Application name already exists');
   }
@@ -315,6 +321,10 @@ DApp.prototype.applyUnconfirmed = function (trs, sender, cb) {
  * @return {setImmediateCallback} cb
  */
 DApp.prototype.undoUnconfirmed = function (trs, sender, cb) {
+  if (trs.blockId) {
+    return setImmediate(cb);
+  }
+
   delete __private.unconfirmedNames[trs.asset.dapp.name];
   delete __private.unconfirmedLinks[trs.asset.dapp.link];
 
