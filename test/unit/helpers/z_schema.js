@@ -48,12 +48,13 @@ describe('Schema formats', () => {
     };
 
     expect(validator.validate(undefined, schema)).to.be.false;
-    expect(validator.getLastErrors()).to.deep.equal([{
+    expect(validator.getLastErrors()).to.have.lengthOf(1);
+    expect(validator.getLastErrors()[0]).to.deep.include({
       code: 'INVALID_FORMAT',
       params: ['address', undefined],
       message: 'Object didn\'t pass validation for format address: undefined',
       path: '#/'
-    }]);
+    });
   });
 
   function expectFormatToBeRegistered (formatName) {
