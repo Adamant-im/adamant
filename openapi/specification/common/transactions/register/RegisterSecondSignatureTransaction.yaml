@@ -1,0 +1,34 @@
+allOf:
+  - $ref: './RegisterTransactionBase.yaml'
+  - type: object
+    required:
+      - asset
+      - type
+    properties:
+      type:
+        type: integer
+        enum: [1]
+        description: Should be always equal to `1` — Second signature registration
+      asset:
+        type: object
+        required:
+          - signature
+        properties:
+          signature:
+            type: object
+            required:
+              - publicKey
+            properties:
+              publicKey:
+                $ref: '../../properties/PublicKey.yaml'
+                description: Public key of the second key pair
+example:
+  type: 1
+  amount: 0
+  senderId: 'U5450667915320866213'
+  senderPublicKey: '58032e75cd5ee0bbcacbed1e38c3da4bf0f162aba2d7513d2d2fba2184327bd3'
+  signature: '8f3896eed02dec037f53f963c9ab11bc09a9c64e7709ee0875eab2f25f1da24e76aa4f31daf1b704c51920def7808668df2513caf7b07b3b5dd29c484b00ff0f'
+  timestamp: 290000000
+  asset:
+    signature:
+      publicKey: 'cc64001d0017d6af363d6922295e1e78bde915cded0c7dc061d9f746b5673d88'

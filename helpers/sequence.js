@@ -42,6 +42,12 @@ Sequence.prototype.__tick = function (cb) {
     // don't continue ticking
     return;
   }
+  if (this.closedError) {
+    if (task.done) {
+      setImmediate(task.done, this.closedError);
+    }
+    return setImmediate(cb);
+  }
   var args = [function (err, res) {
     if (task.done) {
       setImmediate(task.done, err, res);
@@ -73,6 +79,12 @@ Sequence.prototype.add = function (worker, args, done) {
     done = args;
     args = undefined;
   }
+  if (this.closedError) {
+    if (done) {
+      setImmediate(done, this.closedError);
+    }
+    return;
+  }
   if (worker && typeof(worker) === 'function') {
     var task = { worker: worker, done: done };
     if (Array.isArray(args)) {
@@ -85,6 +97,19 @@ Sequence.prototype.add = function (worker, args, done) {
       setImmediate(this.nextSequenceTick);
     }
   }
+};
+
+/**
+ * Rejects queued and future work while the current worker drains.
+ * @param {Error} err Reason the sequence can no longer run safely.
+ * @return {boolean} Whether this call closed the sequence.
+ */
+Sequence.prototype.close = function (err) {
+  if (this.closedError) {
+    return false;
+  }
+  this.closedError = err;
+  return true;
 };
 
 /**

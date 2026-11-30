@@ -779,7 +779,9 @@ describe('RequestLimiter', () => {
       ['POST', '/api/states/get', 'read'],
       ['PUT', '/api/dapps', 'read'],
       ['POST', '/api/delegates/forging/enable', 'read'],
-      ['PUT', '/api/signatures', 'publish'],
+      ['PUT', '/api/accounts/delegates', 'publish'],
+      // Removed legacy routes are ordinary unknown paths now.
+      ['PUT', '/api/signatures', 'read'],
       ['OPTIONS', '/api/transactions', null],
       ['GET', '/peer/ping', 'status'],
       ['GET', '/peer/blocks/common', 'sync'],

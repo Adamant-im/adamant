@@ -9,6 +9,7 @@ const constants = require('../../../helpers/constants.js');
 const bignum = require('../../../helpers/bignum.js');
 
 const { isPublicKey } = require('../../../helpers/publicKey.js');
+const { randomPassphrase } = require('../../common/utils.js');
 
 const Accounts = require('../../../modules/accounts.js');
 
@@ -574,7 +575,7 @@ describe('accounts', function () {
       });
 
       it('should return account data for a new account', (done) => {
-        const passphrase = modulesLoader.scope.ed.generatePassphrase();
+        const passphrase = randomPassphrase();
         const hash = modulesLoader.scope.ed.createPassPhraseHash(passphrase);
         const keypair = modulesLoader.scope.ed.makeKeypair(hash);
         const publicKey = keypair.publicKey.toString('hex');

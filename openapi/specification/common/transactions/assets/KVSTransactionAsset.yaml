@@ -15,7 +15,7 @@ properties:
         type: string
       type:
         type: integer
-        enum: [0]
+        enum: [0, 1]
 example:
   state:
     key: eth:address

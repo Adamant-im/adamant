@@ -387,14 +387,22 @@ describe('GET /api/delegates', function () {
   });
 
   it('using offset == 1 should be ok', function (done) {
-    var offset = 1;
-    var params = 'offset=' + offset;
-
-    node.get('/api/delegates?' + params, function (err, res) {
+    const page = '/api/delegates?limit=3&orderBy=publicKey:asc';
+    node.get(page, function (err, res) {
+      if (err) {
+        return done(err);
+      }
       node.expect(res.body).to.have.property('success').to.be.true;
-      node.expect(res.body).to.have.property('delegates').that.is.an('array');
-      node.expect(res.body.delegates).to.have.lengthOf(101);
-      done();
+      node.expect(res.body.delegates).to.have.lengthOf(3);
+      const expected = res.body.delegates.slice(1).map((delegate) => delegate.publicKey);
+      node.get('/api/delegates?limit=2&orderBy=publicKey:asc&offset=1', function (err, res) {
+        if (err) {
+          return done(err);
+        }
+        node.expect(res.body).to.have.property('success').to.be.true;
+        node.expect(res.body.delegates.map((delegate) => delegate.publicKey)).to.deep.equal(expected);
+        done();
+      });
     });
   });
 

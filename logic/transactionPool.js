@@ -4,6 +4,7 @@ var async = require('async');
 var constants = require('../helpers/constants.js');
 var jobsQueue = require('../helpers/jobsQueue.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 
 // Private fields
 var modules, library, self, __private = {};
@@ -22,12 +23,15 @@ var modules, library, self, __private = {};
  * @param {Transaction} transaction - Logic instance
  * @param {bus} bus
  * @param {object} logger
+ * @param {Sequence} [balancesSequence] - Lock shared with block application; the
+ *   expiry job mutates the unconfirmed state and must run inside it.
  */
 // Constructor
-function TransactionPool (broadcastInterval, releaseLimit, maxTxsPerQueue, transaction, bus, logger) {
+function TransactionPool (broadcastInterval, releaseLimit, maxTxsPerQueue, transaction, bus, logger, balancesSequence) {
   library = {
     logger: logger,
     bus: bus,
+    balancesSequence: balancesSequence,
     logic: {
       transaction: transaction
     },
@@ -44,6 +48,12 @@ function TransactionPool (broadcastInterval, releaseLimit, maxTxsPerQueue, trans
   self = this;
 
   self.unconfirmed = new Map();
+  // Ids of unconfirmed transactions whose effects are currently applied to the
+  // u_* mirror in mem_accounts. An entry of `unconfirmed` is not always applied:
+  // sync undoes the whole pool and re-applies it only when it finishes, and a
+  // failed block application leaves it undone until the next one. Undo and apply
+  // consult this set so that neither runs twice for the same transaction.
+  self.appliedUnconfirmed = new Set();
   self.bundled = new Map();
   self.queued = new Map();
   self.multisignature = new Map();
@@ -52,26 +62,45 @@ function TransactionPool (broadcastInterval, releaseLimit, maxTxsPerQueue, trans
   self.bundledInterval = library.config.broadcasts.broadcastInterval;
   self.bundleLimit = library.config.broadcasts.releaseLimit;
 
-  // Bundled transaction timer
+  // Runs a scheduled pool job inside balancesSequence, the lock shared with
+  // block application and every other pool mutation (see Chain.applyBlock).
+  function runLocked (work, cb) {
+    if (library.balancesSequence) {
+      return library.balancesSequence.add(work, function () {
+        return setImmediate(cb);
+      });
+    }
+
+    return work(cb);
+  }
+
+  // Bundled transaction timer. It verifies bundled transactions against the
+  // confirmed state and queues them; a block applied between the check and the
+  // enqueue could otherwise queue a transaction that block just confirmed.
   function nextBundle (cb) {
-    self.processBundled(function (err) {
-      if (err) {
-        library.logger.log('transaction-pool', 'Bundled transaction timer', err);
-      }
-      return setImmediate(cb);
-    });
+    runLocked(function (bundleCb) {
+      self.processBundled(function (err) {
+        if (err) {
+          library.logger.log('transaction-pool', 'Bundled transaction timer', err);
+        }
+        return setImmediate(bundleCb);
+      });
+    }, cb);
   }
 
   jobsQueue.register('transactionPoolNextBundle', nextBundle, self.bundledInterval);
 
-  // Transaction expiry timer
+  // Transaction expiry timer. Expiring an applied unconfirmed transaction
+  // undoes it, so it runs in the same lock.
   function nextExpiry (cb) {
-    self.expireTransactions(function (err) {
-      if (err) {
-        library.logger.log('transaction-pool', 'Transaction expiry timer', err);
-      }
-      return setImmediate(cb);
-    });
+    runLocked(function (expireCb) {
+      self.expireTransactions(function (err) {
+        if (err) {
+          library.logger.log('transaction-pool', 'Transaction expiry timer', err);
+        }
+        return setImmediate(expireCb);
+      });
+    }, cb);
   }
 
   jobsQueue.register('transactionPoolNextExpiry', nextExpiry, self.expiryInterval);
@@ -248,9 +277,51 @@ TransactionPool.prototype.addUnconfirmedTransaction = function (transaction) {
  */
 TransactionPool.prototype.removeUnconfirmedTransaction = function (id) {
   self.unconfirmed.delete(id);
+  self.appliedUnconfirmed.delete(id);
 
   self.removeQueuedTransaction(id);
   self.removeMultisignatureTransaction(id);
+};
+
+/**
+ * Removes a transaction from every pool list. If its unconfirmed effects are
+ * applied, undoes them first. Must run inside balancesSequence.
+ * @implements {modules.transactions.undoUnconfirmed}
+ * @param {transaction} transaction - Transaction, or an object with its id.
+ * @param {function} cb - Callback function.
+ * @return {setImmediateCallback} error | cb
+ */
+TransactionPool.prototype.dropUnconfirmedTransaction = function (transaction, cb) {
+  var id = transaction.id;
+  var pooled = self.unconfirmed.get(id);
+
+  if (!pooled || !self.appliedUnconfirmed.has(id)) {
+    self.removeUnconfirmedTransaction(id);
+    return setImmediate(cb);
+  }
+
+  modules.transactions.undoUnconfirmed(pooled, function (err) {
+    if (err) {
+      // Keep the entry on a retryable read failure. An uncertain write closes
+      // balancesSequence and drains the node before any retry can run.
+      if (err instanceof UnconfirmedWriteError) {
+        modules.transactions.recoverUnconfirmedState(err);
+      }
+      return setImmediate(cb, err);
+    }
+
+    self.removeUnconfirmedTransaction(id);
+    return setImmediate(cb);
+  });
+};
+
+/**
+ * Whether the unconfirmed effects of a pooled transaction are applied.
+ * @param {string} id
+ * @return {boolean}
+ */
+TransactionPool.prototype.isUnconfirmedApplied = function (id) {
+  return self.appliedUnconfirmed.has(id);
 };
 
 /**
@@ -412,6 +483,9 @@ TransactionPool.prototype.processUnconfirmedTransaction = function (transaction,
     return setImmediate(cb, 'Transaction is already processed: ' + transaction.id);
   }
 
+  // Inclusion metadata belongs to the block pipeline, not to pool submissions.
+  delete transaction.blockId;
+
   if (transaction.bundled) {
     return self.queueTransaction(transaction, cb);
   }
@@ -492,26 +566,46 @@ TransactionPool.prototype.applyUnconfirmedIds = function (ids, cb) {
  * @implements {modules.transactions.undoUnconfirmed}
  * @implements {removeUnconfirmedTransaction}
  * @param {function} cb - Callback function.
- * @return {setImmediateCallback} error | ids[]
+ * @return {setImmediateCallback} Error, all pooled IDs and IDs actually rewound.
  */
 TransactionPool.prototype.undoUnconfirmedList = function (cb) {
   var ids = [];
+  const rewoundIds = [];
 
   async.eachSeries(self.getUnconfirmedTransactionList(false), function (transaction, eachSeriesCb) {
     if (transaction) {
       ids.push(transaction.id);
+
+      if (!self.appliedUnconfirmed.has(transaction.id)) {
+        // Already undone, for example by the sync phase that runs before the
+        // blocks it applies. Undoing it again would credit u_balance twice.
+        return setImmediate(eachSeriesCb);
+      }
+
       modules.transactions.undoUnconfirmed(transaction, function (err) {
         if (err) {
+          // Keep the entry and stop before applying a block over the pool.
           library.logger.error('transaction-pool', 'Failed to undo unconfirmed transaction: ' + transaction.id, err);
-          self.removeUnconfirmedTransaction(transaction.id);
+          if (err instanceof UnconfirmedWriteError) {
+            modules.transactions.recoverUnconfirmedState(err);
+          }
+          return setImmediate(eachSeriesCb, err);
         }
+
+        self.appliedUnconfirmed.delete(transaction.id);
+        rewoundIds.push(transaction.id);
         return setImmediate(eachSeriesCb);
       });
     } else {
       return setImmediate(eachSeriesCb);
     }
   }, function (err) {
-    return setImmediate(cb, err, ids);
+    if (err && !(err instanceof UnconfirmedWriteError)) {
+      return self.applyUnconfirmedIds(rewoundIds, function (restoreErr) {
+        return setImmediate(cb, restoreErr || err);
+      });
+    }
+    return setImmediate(cb, err, ids, rewoundIds);
   });
 };
 
@@ -532,10 +626,10 @@ TransactionPool.prototype.expireTransactions = function (cb) {
       __private.expireTransactions(self.getUnconfirmedTransactionList(true), ids, seriesCb);
     },
     function (res, seriesCb) {
-      __private.expireTransactions(self.getQueuedTransactionList(true), ids, seriesCb);
+      __private.expireTransactions(self.getQueuedTransactionList(true), res, seriesCb);
     },
     function (res, seriesCb) {
-      __private.expireTransactions(self.getMultisignatureTransactionList(true, false), ids, seriesCb);
+      __private.expireTransactions(self.getMultisignatureTransactionList(true, false), res, seriesCb);
     }
   ], function (err, ids) {
     return setImmediate(cb, err, ids);
@@ -622,18 +716,30 @@ __private.processVerifyTransaction = function (transaction, broadcast, cb) {
     return setImmediate(cb, 'Missing transaction');
   }
 
+  const signatures = transaction.signatures;
+  if (signatures != null && (
+    !Array.isArray(signatures) ||
+    signatures.length > constants.multisigConstraints.keysgroup.maxItems + 1 ||
+    signatures.some((signature) => typeof signature !== 'string' || !/^[0-9a-f]{128}$/i.test(signature))
+  )) {
+    return setImmediate(cb, 'Invalid transaction signatures');
+  }
+
   async.waterfall([
     function setAccountAndGet (waterCb) {
       modules.accounts.setAccountAndGet({ publicKey: transaction.senderPublicKey }, waterCb);
     },
     function getRequester (sender, waterCb) {
+      if (!sender) {
+        return setImmediate(waterCb, 'Missing sender');
+      }
       var multisignatures = Array.isArray(sender.multisignatures) && sender.multisignatures.length;
 
       if (multisignatures) {
         transaction.signatures = transaction.signatures || [];
       }
 
-      if (sender && transaction.requesterPublicKey && multisignatures) {
+      if (transaction.requesterPublicKey && multisignatures) {
         modules.accounts.getAccount({ publicKey: transaction.requesterPublicKey }, function (err, requester) {
           if (!requester) {
             return setImmediate(waterCb, 'Requester not found');
@@ -663,16 +769,30 @@ __private.processVerifyTransaction = function (transaction, broadcast, cb) {
       }
     },
     function verifyTransaction (sender, waterCb) {
-      library.logic.transaction.verify(transaction, sender, function (err) {
-        if (err) {
-          return setImmediate(waterCb, err);
-        } else {
-          return setImmediate(waterCb, null, sender);
-        }
-      });
+      try {
+        library.logic.transaction.verify(transaction, sender, function (err) {
+          return setImmediate(waterCb, err, sender);
+        });
+      } catch (err) {
+        return setImmediate(waterCb, 'Failed to verify transaction');
+      }
+    },
+    function checkPendingDelegateRegistration (sender, waterCb) {
+      // Pool-only rule; block validation is unchanged. Delegate.verify checks
+      // the confirmed isDelegate, so two registrations from one sender could
+      // both be applied and share u_isDelegate/u_username: undoing one (on
+      // expiry, for example) would clear the fields the other one set.
+      if (transaction.type === transactionTypes.DELEGATE && sender.u_isDelegate) {
+        return setImmediate(waterCb, 'Account already has a pending delegate registration');
+      }
+
+      return setImmediate(waterCb, null, sender);
     }
   ], function (err, sender) {
     if (!err) {
+      if (transaction.type === transactionTypes.MULTI) {
+        transaction.ready = library.logic.transaction.ready(transaction, sender);
+      }
       library.bus.message('unconfirmedTransaction', transaction, broadcast);
     }
 
@@ -700,6 +820,10 @@ __private.applyUnconfirmedList = function (transactions, cb) {
     if (!transaction) {
       return setImmediate(eachSeriesCb);
     }
+    if (self.appliedUnconfirmed.has(transaction.id)) {
+      // Already applied; applying it again would debit u_balance twice.
+      return setImmediate(eachSeriesCb);
+    }
     __private.processVerifyTransaction(transaction, false, function (err, sender) {
       if (err) {
         library.logger.error('transaction-pool', 'Failed to process / verify unconfirmed transaction: ' + transaction.id, err);
@@ -707,9 +831,15 @@ __private.applyUnconfirmedList = function (transactions, cb) {
         return setImmediate(eachSeriesCb);
       }
       modules.transactions.applyUnconfirmed(transaction, sender, function (err) {
+        if (err instanceof UnconfirmedWriteError) {
+          modules.transactions.recoverUnconfirmedState(err);
+          return setImmediate(eachSeriesCb, err);
+        }
         if (err) {
           library.logger.error('transaction-pool', 'Failed to apply unconfirmed transaction: ' + transaction.id, err);
           self.removeUnconfirmedTransaction(transaction.id);
+        } else if (self.unconfirmed.has(transaction.id)) {
+          self.appliedUnconfirmed.add(transaction.id);
         }
         return setImmediate(eachSeriesCb);
       });
@@ -757,10 +887,18 @@ __private.expireTransactions = function (transactions, parentIds, cb) {
     var seconds = timeNow - Math.floor(transaction.receivedAt.getTime() / 1000);
 
     if (seconds > timeOut) {
-      ids.push(transaction.id);
-      self.removeUnconfirmedTransaction(transaction.id);
-      library.logger.info('transaction-pool', 'Expired transaction: ' + transaction.id + ' received at: ' + transaction.receivedAt.toUTCString());
-      return setImmediate(eachSeriesCb);
+      // An applied unconfirmed transaction must be undone before it leaves the
+      // pool, or its u_* effects (u_balance debit, u_username, u_delegates…)
+      // stay in mem_accounts until the next restart.
+      return self.dropUnconfirmedTransaction(transaction, function (err) {
+        if (err) {
+          library.logger.error('transaction-pool', 'Failed to undo expired transaction: ' + transaction.id, err);
+          return setImmediate(eachSeriesCb, err instanceof UnconfirmedWriteError ? err : null);
+        }
+        ids.push(transaction.id);
+        library.logger.info('transaction-pool', 'Expired transaction: ' + transaction.id + ' received at: ' + transaction.receivedAt.toUTCString());
+        return setImmediate(eachSeriesCb);
+      });
     } else {
       return setImmediate(eachSeriesCb);
     }

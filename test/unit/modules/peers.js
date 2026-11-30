@@ -72,16 +72,6 @@ describe('peers', function () {
   // Remove stub functions
   afterEach(() => sinon.restore());
 
-  describe('sandboxApi', function (done) {
-    it('should pass the call', function () {
-      var sandboxHelper = require('../../../helpers/sandbox.js');
-      sinon.stub(sandboxHelper, 'callMethod').returns(true);
-      peers.sandboxApi();
-      expect(sandboxHelper.callMethod.calledOnce).to.be.true;
-      sandboxHelper.callMethod.restore();
-    });
-  });
-
   describe('update', function () {
     it('should insert new peer', function (done) {
       peers.update(validPeer);

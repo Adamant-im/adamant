@@ -3,7 +3,6 @@
 var async = require('async');
 var extend = require('extend');
 var knex = require('knex')({ client: 'pg' });
-var sandboxHelper = require('../helpers/sandbox.js');
 
 // Private fields
 var library, self, __private = {}, shared = {};
@@ -286,17 +285,6 @@ Sql.prototype.dropTables = function (dappid, config, cb) {
       return setImmediate(cb);
     }
   }, cb);
-};
-
-/**
- * Calls helpers.sandbox.callMethod().
- * @implements module:helpers#callMethod
- * @param {function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {function} cb - Callback function.
- */
-Sql.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
 };
 
 // Events

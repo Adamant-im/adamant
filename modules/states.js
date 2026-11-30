@@ -12,6 +12,7 @@ var sql = require('../sql/states.js');
 var TransactionPool = require('../logic/transactionPool.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
 const { preparePaging } = require('../helpers/pagination.js');
+const { hasNodeSigningField, NODE_SIGNING_ERROR } = require('../helpers/clientSigning.js');
 const {
   normalizeAndOnlyFilters,
   STATES_CSV_FIELDS,
@@ -48,7 +49,6 @@ function States (cb, scope) {
     public: scope.public,
     network: scope.network,
     schema: scope.schema,
-    ed: scope.ed,
     balancesSequence: scope.balancesSequence,
     logic: {
       transaction: scope.logic.transaction,
@@ -317,113 +317,21 @@ States.prototype.internal = {
     });
   },
   store: function (req, cb) {
+    if (hasNodeSigningField(req.body)) {
+      return setImmediate(cb, NODE_SIGNING_ERROR);
+    }
+
     library.schema.validate(req.body.transaction, schema.store, function (err) {
       if (err) {
         return setImmediate(cb, err[0].message);
       }
 
-      var query = { address: req.body.transaction.senderId };
-      var keypair = {};
-      library.balancesSequence.add(function (cb) {
-        if (req.body.multisigAccountPublicKey && req.body.multisigAccountPublicKey !== req.body.transaction.publicKey) {
-          modules.accounts.getAccount({ publicKey: req.body.multisigAccountPublicKey }, function (err, account) {
-            if (err) {
-              return setImmediate(cb, err);
-            }
-
-            if (!account || !account.publicKey) {
-              return setImmediate(cb, 'Multisignature account not found');
-            }
-
-            if (!Array.isArray(account.multisignatures)) {
-              return setImmediate(cb, 'Account does not have multisignatures enabled');
-            }
-
-            if (account.multisignatures.indexOf(keypair.publicKey.toString('hex')) < 0) {
-              return setImmediate(cb, 'Account does not belong to multisignature group');
-            }
-
-            modules.accounts.getAccount({ publicKey: keypair.publicKey }, function (err, requester) {
-              if (err) {
-                return setImmediate(cb, err);
-              }
-
-              if (!requester || !requester.publicKey) {
-                return setImmediate(cb, 'Requester not found');
-              }
-
-              if (requester.secondSignature && !req.body.secondSecret) {
-                return setImmediate(cb, 'Missing requester second passphrase');
-              }
-
-              if (requester.publicKey === account.publicKey) {
-                return setImmediate(cb, 'Invalid requester public key');
-              }
-
-              var secondKeypair = null;
-
-              if (requester.secondSignature) {
-                var secondHash = library.ed.createPassPhraseHash(req.body.secondSecret);
-                secondKeypair = library.ed.makeKeypair(secondHash);
-              }
-
-              var transaction;
-
-              try {
-                transaction = library.logic.transaction.create({
-                  type: transactionTypes.SEND,
-                  amount: req.body.amount,
-                  sender: account,
-                  recipientId: null,
-                  keypair: null,
-                  requester: null,
-                  secondKeypair: secondKeypair
-                });
-              } catch (e) {
-                return setImmediate(cb, e.toString());
-              }
-
-              modules.transactions.receiveTransactions([transaction], true, cb);
-            });
-          });
-        } else {
-          modules.accounts.setAccountAndGet({ publicKey: req.body.transaction.senderPublicKey }, function (err, account) {
-            if (err) {
-              return setImmediate(cb, err);
-            }
-
-            if (!account || !account.publicKey) {
-              return setImmediate(cb, 'Account not found');
-            }
-
-            if (account.secondSignature && !req.body.secondSecret) {
-              return setImmediate(cb, 'Missing second passphrase');
-            }
-
-            var secondKeypair = null;
-
-            if (account.secondSignature) {
-              var secondHash = library.ed.createPassPhraseHash(req.body.secondSecret);
-              secondKeypair = library.ed.makeKeypair(secondHash);
-            }
-
-            var transaction;
-
-            try {
-              transaction = library.logic.transaction.publish(req.body.transaction);
-            } catch (e) {
-              return setImmediate(cb, e.toString());
-            }
-
-            modules.transactions.receiveTransactions([transaction], true, cb);
-          });
-        }
-      }, function (err, transaction) {
+      modules.transactions.publishClientTransaction(req.body.transaction, function (err, transaction) {
         if (err) {
           return setImmediate(cb, err);
         }
 
-        return setImmediate(cb, null, { transactionId: transaction[0].id });
+        return setImmediate(cb, null, { transactionId: transaction.id });
       });
     });
   },

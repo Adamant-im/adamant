@@ -13,8 +13,6 @@ var httpApi = require('../../helpers/httpApi');
  *    - get    /count
  *    - get    /queued/get
  *    - get    /queued
- *    - get    /multisignatures/get
- *    - get    /multisignatures
  *    - get    /unconfirmed/get
  *    - get    /unconfirmed
  *    - post   /process
@@ -31,13 +29,6 @@ var httpApi = require('../../helpers/httpApi');
 function TransactionsHttpApi (transactionsModule, app, logger, cache) {
   var router = new Router();
 
-  router.use('/multisignatures', (req, res) => {
-    res.status(404).send({
-      success: false,
-      error: 'API endpoint not found'
-    });
-  });
-
   // attach a middleware to endpoints
   router.attachMiddlwareForUrls(httpApi.middleware.useCache.bind(null, logger, cache), [
     'get /'
@@ -50,8 +41,6 @@ function TransactionsHttpApi (transactionsModule, app, logger, cache) {
     'get /count': 'getTransactionsCount',
     'get /queued/get': 'getQueuedTransaction',
     'get /queued': 'getQueuedTransactions',
-    'get /multisignatures/get': 'getMultisignatureTransaction',
-    'get /multisignatures': 'getMultisignatureTransactions',
     'get /unconfirmed/get': 'getUnconfirmedTransaction',
     'get /unconfirmed': 'getUnconfirmedTransactions',
     'post /process': 'processTransactions'

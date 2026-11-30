@@ -12,6 +12,7 @@ const transactionTypes = require('../../../helpers/transactionTypes');
 const slots = require('../../../helpers/slots');
 
 const { modulesLoader } = require('../../common/initModule');
+const { multisign } = require('../../common/utils.js');
 const Transaction = require('../../../logic/transaction.js');
 const Rounds = require('../../../modules/rounds.js');
 const AccountLogic = require('../../../logic/account.js');
@@ -231,21 +232,6 @@ describe('transaction', () => {
       expect(transaction.sign(genesisKeypair, notSignedTx)).to.equal(signature);
     });
   });
-
-  // Multisignatures tests are disabled currently
-
-  /*
-  describe('multisign', () => {
-
-    it('should throw an error with no param', () => {
-      expect(transaction.multisign).to.throw();
-    });
-
-    it('should multisign the transaction', () => {
-      expect(transaction.multisign(testSenderKeypair, validTransaction)).to.equal(validTransaction.signature);
-    });
-  });
-  */
 
   describe('getId()', () => {
     it('should throw an error with no param', () => {
@@ -662,7 +648,7 @@ describe('transaction', () => {
       vs.multisignatures = [validKeypair.publicKey.toString('hex')];
       delete trs.signature;
       trs.signature = transaction.sign(testSenderKeypair, trs);
-      trs.signatures = [transaction.multisign(validKeypair, trs)];
+      trs.signatures = [multisign(transaction, validKeypair, trs)];
       transaction.verify(trs, vs, {}, (err) => {
         expect(err).to.not.exist;
         done();
@@ -1592,7 +1578,7 @@ describe('transaction', () => {
       vs.multisignatures = [validKeypair.publicKey.toString('hex')];
       delete trs.signature;
       trs.signature = transaction.sign(testSenderKeypair, trs);
-      trs.signatures = [transaction.multisign(validKeypair, trs)];
+      trs.signatures = [multisign(transaction, validKeypair, trs)];
       const saveQuery = transaction.dbSave(trs);
       expect(saveQuery).to.be.an('array');
       expect(saveQuery).to.have.length(1);

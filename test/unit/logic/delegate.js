@@ -331,6 +331,53 @@ describe('Delegate', () => {
     });
   });
 
+  describe('applyUnconfirmed() / undoUnconfirmed() on a confirmed delegate', () => {
+    // Regression: a pool re-apply of the registration that raced block application
+    // ran applyUnconfirmed after apply and wiped the confirmed isDelegate/username,
+    // so the next block's vote for that delegate failed with "Delegate not found".
+    const { username } = validUnconfirmedTransaction.asset.delegate;
+
+    function getByAddress (cb) {
+      accountsModule.getAccount({ address: validSender.address }, cb);
+    }
+
+    it('should keep the confirmed flag and username when applied unconfirmed again', (done) => {
+      getByAddress((err, before) => {
+        expect(err).to.not.exist;
+        expect(before.isDelegate).to.equal(1);
+        expect(before.username).to.equal(username);
+
+        delegate.applyUnconfirmed.call(transaction, validUnconfirmedTransaction, dummySender, (err) => {
+          expect(err).to.not.exist;
+
+          getByAddress((err, after) => {
+            expect(err).to.not.exist;
+            expect(after.isDelegate).to.equal(1);
+            expect(after.username).to.equal(username);
+            expect(after.u_isDelegate).to.equal(1);
+            expect(after.u_username).to.equal(username);
+            done();
+          });
+        });
+      });
+    });
+
+    it('should keep the confirmed flag and username when the unconfirmed copy is undone', (done) => {
+      delegate.undoUnconfirmed.call(transaction, validUnconfirmedTransaction, dummySender, (err) => {
+        expect(err).to.not.exist;
+
+        getByAddress((err, after) => {
+          expect(err).to.not.exist;
+          expect(after.isDelegate).to.equal(1);
+          expect(after.username).to.equal(username);
+          expect(after.u_isDelegate).to.equal(0);
+          expect(after.u_username).to.equal(null);
+          done();
+        });
+      });
+    });
+  });
+
   describe('objectNormalize()', () => {
     it('should throw an error with no param', () => {
       expect(delegate.objectNormalize).to.throw();

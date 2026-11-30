@@ -1,0 +1,43 @@
+allOf:
+  - $ref: './RegisterTransactionBase.yaml'
+  - type: object
+    required:
+      - asset
+      - type
+      - recipientId
+    properties:
+      type:
+        type: integer
+        enum: [7]
+        description: Should be always equal to `7` — DApp out-transfer
+      recipientId:
+        type: string
+      asset:
+        type: object
+        required:
+          - outTransfer
+        properties:
+          outTransfer:
+            type: object
+            required:
+              - dappId
+              - transactionId
+            properties:
+              dappId:
+                type: string
+                description: ID of the DApp registration transaction
+              transactionId:
+                type: string
+                description: ID of the DApp-side withdrawal transaction
+example:
+  type: 7
+  amount: 100000000
+  senderId: 'U5450667915320866213'
+  senderPublicKey: '58032e75cd5ee0bbcacbed1e38c3da4bf0f162aba2d7513d2d2fba2184327bd3'
+  recipientId: 'U5456189205862450820'
+  signature: '8f3896eed02dec037f53f963c9ab11bc09a9c64e7709ee0875eab2f25f1da24e76aa4f31daf1b704c51920def7808668df2513caf7b07b3b5dd29c484b00ff0f'
+  timestamp: 290000000
+  asset:
+    outTransfer:
+      dappId: '5756132611888532579'
+      transactionId: '18001831399229821235'

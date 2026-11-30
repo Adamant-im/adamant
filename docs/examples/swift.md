@@ -2,6 +2,10 @@
 
 These examples are created based on the original JavaScript implementation.
 
+::: danger Never reuse a published passphrase
+The passphrase on this page is public: it is the key of the sender address `U15569355592082325507` in the example. Anyone can spend funds sent to that address. Create real passphrases as 12-word BIP-39 mnemonics from a cryptographically secure random generator, as the ADAMANT wallets do, and keep them out of code and logs.
+:::
+
 ## Generating ADAMANT account and key pair
 
 To generate a key pair (consisting of a public and private key) from a passphrase, you can use the [createKeypairFor](https://github.com/Adamant-im/adamant-iOS/blob/6a5c8d7b108d9b9df3ad7a5067fa8085a01a2bb2/CommonKit/Sources/CommonKit/Core/NativeAdamantCore.swift#L118) function.

@@ -5,6 +5,7 @@ var ByteBuffer = require('bytebuffer');
 var constants = require('../helpers/constants.js');
 var Diff = require('../helpers/diff.js');
 var exceptions = require('../helpers/exceptions.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 
 // Private fields
 var modules, library, __private = {};
@@ -311,6 +312,9 @@ Multisignature.prototype.applyUnconfirmed = function (trs, sender, cb) {
     return setImmediate(cb, 'Signature on this account is pending confirmation');
   }
 
+  // Claim the pending slot before the write so a concurrent caller cannot
+  // pass the check above, and release it if the write fails. Report the
+  // error so the node can recover before processing any more transactions.
   __private.unconfirmedSignatures[sender.address] = true;
 
   this.scope.account.merge(sender.address, {
@@ -318,6 +322,11 @@ Multisignature.prototype.applyUnconfirmed = function (trs, sender, cb) {
     u_multimin: trs.asset.multisignature.min,
     u_multilifetime: trs.asset.multisignature.lifetime
   }, function (err) {
+    if (err) {
+      __private.unconfirmedSignatures[sender.address] = false;
+      return setImmediate(cb, new UnconfirmedWriteError(err));
+    }
+
     return setImmediate(cb);
   });
 };
@@ -334,13 +343,14 @@ Multisignature.prototype.applyUnconfirmed = function (trs, sender, cb) {
 Multisignature.prototype.undoUnconfirmed = function (trs, sender, cb) {
   var multiInvert = Diff.reverse(trs.asset.multisignature.keysgroup);
 
-  __private.unconfirmedSignatures[sender.address] = false;
-
   this.scope.account.merge(sender.address, {
     u_multisignatures: multiInvert,
     u_multimin: -trs.asset.multisignature.min,
     u_multilifetime: -trs.asset.multisignature.lifetime
   }, function (err) {
+    if (!err) {
+      __private.unconfirmedSignatures[sender.address] = false;
+    }
     return setImmediate(cb, err);
   });
 };

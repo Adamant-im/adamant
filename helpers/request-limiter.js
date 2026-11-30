@@ -34,10 +34,7 @@ const API_PUBLISH_PATHS = new Set([
   '/api/accounts/delegates',
   '/api/delegates',
   '/api/chats/process',
-  '/api/states/store',
-  '/api/signatures',
-  '/api/multisignatures',
-  '/api/multisignatures/sign'
+  '/api/states/store'
 ]);
 
 const HEADER_DEFAULTS = {

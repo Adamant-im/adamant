@@ -4,8 +4,6 @@ var crypto = require('crypto');
 
 var bignum = require('./bignum.js');
 var ed = require('./ed.js');
-
-let Mnemonic = require('bitcore-mnemonic');
 const { isPublicKey } = require('./publicKey.js');
 
 var accounts = {};
@@ -33,13 +31,13 @@ accounts.getAddressByPublicKey = function (publicKey) {
   return 'U' + bignum.fromBuffer(temp).toString();
 };
 
+// Key derivation lives in helpers/ed.js only; these aliases keep the existing callers.
 accounts.makeKeypair = function (hash) {
   return ed.makeKeypair(hash);
 };
 
 accounts.createPassPhraseHash = function (passPhrase) {
-  let secretMnemonic = new Mnemonic(passPhrase, Mnemonic.Words.ENGLISH);
-  return crypto.createHash('sha256').update(secretMnemonic.toSeed().toString('hex'), 'hex').digest();
+  return ed.createPassPhraseHash(passPhrase);
 };
 
 module.exports = accounts;

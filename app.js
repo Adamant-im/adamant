@@ -118,25 +118,20 @@ var config = {
     chatrooms: './modules/chatrooms.js',
     states: './modules/states.js',
     node: './modules/node.js',
-    chats: './modules/chats.js',
-    crypto: './modules/crypto.js',
     sql: './modules/sql.js',
     cache: './modules/cache.js'
   },
   api: {
     accounts: { http: './api/http/accounts.js' },
     blocks: { http: './api/http/blocks.js' },
-    dapps: { http: './api/http/dapps.js' },
     chats: { http: './api/http/chats.js' },
     chatrooms: { http: './api/http/chatrooms.js' },
     states: { http: './api/http/states.js' },
     node: { http: './api/http/node.js' },
     delegates: { http: './api/http/delegates.js' },
     loader: { http: './api/http/loader.js' },
-    multisignatures: { http: './api/http/multisignatures.js' },
     peers: { http: './api/http/peers.js' },
     server: { http: './api/http/server.js' },
-    signatures: { http: './api/http/signatures.js' },
     transactions: { http: './api/http/transactions.js' },
     transport: { http: './api/http/transport.js' }
   }

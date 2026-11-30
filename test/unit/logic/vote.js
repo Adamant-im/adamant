@@ -3,6 +3,7 @@
 const async = require('async');
 
 const { expect } = require('chai');
+const { multisign } = require('../../common/utils.js');
 const _ = require('lodash');
 
 const diff = require('../../../helpers/diff.js');
@@ -802,7 +803,7 @@ describe('vote', () => {
       vs.multimin = 1;
       delete trs.signature;
       trs.signature = transaction.sign(testAccountKeypair, trs);
-      trs.signatures = [transaction.multisign(testAccountKeypair, trs)];
+      trs.signatures = [multisign(transaction, testAccountKeypair, trs)];
       expect(transaction.ready(trs, vs)).to.be.true;
     });
   });

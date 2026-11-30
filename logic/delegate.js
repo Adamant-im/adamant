@@ -1,6 +1,7 @@
 'use strict';
 
 var constants = require('../helpers/constants.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 
 // Private fields
 var modules, library;
@@ -242,37 +243,39 @@ Delegate.prototype.undo = function (trs, block, sender, cb) {
  * @param {function} cb - Callback function.
  */
 Delegate.prototype.applyUnconfirmed = function (trs, sender, cb) {
+  // Unconfirmed processing must only touch the unconfirmed (u_*) mirror. Writing
+  // the confirmed isDelegate/username here let a pool re-apply that raced block
+  // application wipe a registration that the block had just confirmed.
   var data = {
     address: sender.address,
-    u_isDelegate: 1,
-    isDelegate: 0
+    u_isDelegate: 1
   };
 
   if (trs.asset.delegate.username) {
-    data.username = null;
     data.u_username = trs.asset.delegate.username;
   }
 
-  modules.accounts.setAccountAndGet(data, cb);
+  modules.accounts.setAccountAndGet(data, function (err) {
+    return setImmediate(cb, err ? new UnconfirmedWriteError(err) : null);
+  });
 };
 
 /**
- * Checks trs delegate and calls modules.accounts.setAccountAndGet() with
- * username and u_username both null.
+ * Clears the unconfirmed delegate flag and u_username via
+ * modules.accounts.setAccountAndGet().
  * @implements module:accounts#Accounts~setAccountAndGet
  * @param {transaction} trs
  * @param {account} sender
  * @param {function} cb - Callback function.
  */
 Delegate.prototype.undoUnconfirmed = function (trs, sender, cb) {
+  // Only the unconfirmed (u_*) mirror; the confirmed state is owned by apply/undo.
   var data = {
     address: sender.address,
-    u_isDelegate: 0,
-    isDelegate: 0
+    u_isDelegate: 0
   };
 
   if (trs.asset.delegate.username) {
-    data.username = null;
     data.u_username = null;
   }
 

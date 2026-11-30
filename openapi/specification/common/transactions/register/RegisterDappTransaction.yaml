@@ -1,0 +1,59 @@
+allOf:
+  - $ref: './RegisterTransactionBase.yaml'
+  - type: object
+    required:
+      - asset
+      - type
+    properties:
+      type:
+        type: integer
+        enum: [5]
+        description: Should be always equal to `5` — DApp registration
+      asset:
+        type: object
+        required:
+          - dapp
+        properties:
+          dapp:
+            type: object
+            required:
+              - type
+              - name
+              - category
+            properties:
+              category:
+                type: integer
+                minimum: 0
+                maximum: 8
+              name:
+                type: string
+                minLength: 1
+                maxLength: 32
+              description:
+                type: string
+                maxLength: 160
+              tags:
+                type: string
+                maxLength: 160
+              type:
+                type: integer
+                minimum: 0
+              link:
+                type: string
+                maxLength: 2000
+              icon:
+                type: string
+                maxLength: 2000
+example:
+  type: 5
+  amount: 0
+  senderId: 'U5450667915320866213'
+  senderPublicKey: '58032e75cd5ee0bbcacbed1e38c3da4bf0f162aba2d7513d2d2fba2184327bd3'
+  signature: '8f3896eed02dec037f53f963c9ab11bc09a9c64e7709ee0875eab2f25f1da24e76aa4f31daf1b704c51920def7808668df2513caf7b07b3b5dd29c484b00ff0f'
+  timestamp: 290000000
+  asset:
+    dapp:
+      category: 0
+      name: example
+      type: 0
+      link: 'https://example.com/example.zip'

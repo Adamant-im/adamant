@@ -1,6 +1,20 @@
+# Each variant fixes `type`, so exactly one branch matches a payload.
 oneOf:
   - $ref: './RegisterVoteForDelegateTransaction.yaml'
-  - $ref: './RegisterTokenTransferTransaction.yaml'
+  # The token transfer schema also allows type 8 for /transactions/process;
+  # here type 8 belongs to the chat message variant only.
+  - allOf:
+      - $ref: './RegisterTokenTransferTransaction.yaml'
+      - type: object
+        properties:
+          type:
+            type: integer
+            enum: [0]
   - $ref: './RegisterKVSTransaction.yaml'
   - $ref: './RegisterChatMessageTransaction.yaml'
   - $ref: './RegisterNewDelegateTransaction.yaml'
+  - $ref: './RegisterSecondSignatureTransaction.yaml'
+  - $ref: './RegisterMultisignatureTransaction.yaml'
+  - $ref: './RegisterDappTransaction.yaml'
+  - $ref: './RegisterInTransferTransaction.yaml'
+  - $ref: './RegisterOutTransferTransaction.yaml'

@@ -458,16 +458,20 @@ POST /api/transactions
 
 - **Description**
 
-  Use the universal endpoint `/api/transactions` to broadcast transactions of [any type](/api-types/transaction-types.md). This endpoint can be used instead of:
+  Use the universal endpoint `/api/transactions` to broadcast transactions of [any type](/api-types/transaction-types.md). Chat messages (type 8) and KVS records (type 9) are validated as on their own endpoints; every other type is published like on `/api/transactions/process`. This endpoint can be used instead of:
 
   - [Register Vote for Delegate Transaction](/api-endpoints/delegates.md#register-vote-for-delegate-transaction)
   - [Register Token Transfer Transaction](#register-token-transfer-transaction)
   - [Register Store in KVS Transaction](/api-endpoints/kvs.md#register-store-in-kvs-transaction)
   - [Register Chat Message Transaction](/api-endpoints/chatrooms.md#register-chat-message-transaction)
 
-  Make a _POST_ request to the endpoint, with the payload of [transaction object](/api-endpoints/transactions.md#get-list-of-transactions). Transaction must be [formed and signed](/essentials/signing-transactions.md).
+  Make a _POST_ request to the endpoint, with the payload of [transaction object](/api-endpoints/transactions.md#get-list-of-transactions) in the `transaction` field. Transaction must be [formed and signed](/essentials/signing-transactions.md) by the client; requests that contain `secret`, `secondSecret` or `multisigAccountPublicKey` are rejected.
 
-  As a successful result, you'll get the ID of the transaction registered in the ADAMANT blockchain.
+  A successful response returns the ID of the transaction accepted by the node. Check its [confirmation status](#get-transaction-by-id) to see whether it has been included in a block.
+
+  For a multisignature registration (type 4), include the signature from every member of `asset.multisignature.keysgroup` in the `signatures` array. The node verifies those signatures and makes the completed registration eligible for forging.
+
+  A request without a `transaction` object fails with `Missing transaction`, and a request with an unknown `type` fails with `Unknown transaction type <type>`.
 
 - **Example**
 
