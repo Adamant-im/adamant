@@ -2,6 +2,7 @@
 
 var ByteBuffer = require('bytebuffer');
 var constants = require('../helpers/constants.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 
 // Private fields
 var modules, library;
@@ -180,7 +181,9 @@ Signature.prototype.applyUnconfirmed = function (trs, sender, cb) {
     return setImmediate(cb, 'Second signature already enabled');
   }
 
-  modules.accounts.setAccountAndGet({ address: sender.address, u_secondSignature: 1 }, cb);
+  modules.accounts.setAccountAndGet({ address: sender.address, u_secondSignature: 1 }, function (err) {
+    return setImmediate(cb, err ? new UnconfirmedWriteError(err) : null);
+  });
 };
 
 /**

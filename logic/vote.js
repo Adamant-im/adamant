@@ -5,6 +5,7 @@ var constants = require('../helpers/constants.js');
 var exceptions = require('../helpers/exceptions.js');
 var Diff = require('../helpers/diff.js');
 var _ = require('lodash');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 
 // Private fields
 var modules, library, self;
@@ -307,7 +308,7 @@ Vote.prototype.applyUnconfirmed = function (trs, sender, cb) {
       parent.scope.account.merge(sender.address, {
         u_delegates: trs.asset.votes
       }, function (err) {
-        return setImmediate(seriesCb, err);
+        return setImmediate(seriesCb, err ? new UnconfirmedWriteError(err) : null);
       });
     }
   ], cb);

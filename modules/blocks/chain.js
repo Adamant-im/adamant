@@ -6,6 +6,7 @@ var crypto = require('crypto');
 var Inserts = require('../../helpers/inserts.js');
 var sql = require('../../sql/blocks.js');
 var transactionTypes = require('../../helpers/transactionTypes.js');
+const UnconfirmedWriteError = require('../../helpers/unconfirmedWriteError.js');
 
 var modules, library, self, __private = {};
 
@@ -343,7 +344,13 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
   modules.blocks.isActive.set(true);
   library.balancesSequence.add(function (sequenceCb) {
     __private.applyBlock(block, broadcast, sequenceCb, saveBlock);
-  }, cb);
+  }, function (err) {
+    if (err instanceof UnconfirmedWriteError) {
+      // The worker may have been rejected before it could clear this flag.
+      modules.blocks.isActive.set(false);
+    }
+    return setImmediate(cb, err);
+  });
 };
 
 /**
@@ -377,26 +384,25 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
   }
 
   // Transactions to rewind in case of error.
-  var appliedTransactions = {};
+  var appliedTransactions = [];
 
   // List of unconfirmed transactions ids.
   var unconfirmedTransactionIds;
+  let rewoundTransactionIds;
 
   async.series({
     // Rewind any unconfirmed transactions before applying block.
     // TODO: It should be possible to remove this call if we can guarantee that only this function is processing transactions atomically. Then speed should be improved further.
     // TODO: Other possibility, when we rebuild from block chain this action should be moved out of the rebuild function.
     undoUnconfirmedList: function (seriesCb) {
-      modules.transactions.undoUnconfirmedList(function (err, ids) {
+      modules.transactions.undoUnconfirmedList(function (err, ids, rewoundIds) {
         if (err) {
-          // Fatal error, memory tables will be inconsistent
           library.logger.error('transactions', 'Failed to undo unconfirmed list', err);
-
-          return process.exit(0);
-        } else {
-          unconfirmedTransactionIds = ids;
-          return setImmediate(seriesCb);
+          return setImmediate(seriesCb, err);
         }
+        unconfirmedTransactionIds = ids;
+        rewoundTransactionIds = rewoundIds;
+        return setImmediate(seriesCb);
       });
     },
     // Apply transactions to unconfirmed mem_accounts fields.
@@ -404,48 +410,43 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
       async.eachSeries(block.transactions, function (transaction, eachSeriesCb) {
         // DATABASE write
         modules.accounts.setAccountAndGet({ publicKey: transaction.senderPublicKey }, function (err, sender) {
+          if (err) {
+            return setImmediate(eachSeriesCb, err);
+          }
           // DATABASE: write
           modules.transactions.applyUnconfirmed(transaction, sender, function (err) {
             if (err) {
-              err = ['Failed to apply transaction:', transaction.id, '-', err].join(' ');
-              library.logger.error('transactions', err, transaction);
+              library.logger.error('transactions', 'Failed to apply unconfirmed transaction: ' + transaction.id, err);
               return setImmediate(eachSeriesCb, err);
             }
 
-            appliedTransactions[transaction.id] = transaction;
-
-            // Remove the transaction from the node queue, if it was present.
-            var index = unconfirmedTransactionIds.indexOf(transaction.id);
-            if (index >= 0) {
-              unconfirmedTransactionIds.splice(index, 1);
-            }
-
+            appliedTransactions.push(transaction);
             return setImmediate(eachSeriesCb);
           });
         });
-      }, function (err) {
-        if (err) {
-          // Rewind any already applied unconfirmed transactions.
-          // Leaves the database state as per the previous block.
-          async.eachSeries(block.transactions, function (transaction, eachSeriesCb) {
-            modules.accounts.getAccount({ publicKey: transaction.senderPublicKey }, function (err, sender) {
-              if (err) {
-                return setImmediate(eachSeriesCb, err);
-              }
-              // The transaction has been applied?
-              if (appliedTransactions[transaction.id]) {
-                // DATABASE: write
-                library.logic.transaction.undoUnconfirmed(transaction, sender, eachSeriesCb);
-              } else {
-                return setImmediate(eachSeriesCb);
-              }
-            });
-          }, function (err) {
-            return setImmediate(seriesCb, err);
-          });
-        } else {
+      }, function (applyErr) {
+        if (!applyErr) {
           return setImmediate(seriesCb);
         }
+        if (applyErr instanceof UnconfirmedWriteError) {
+          modules.transactions.recoverUnconfirmedState(applyErr);
+          return setImmediate(seriesCb, applyErr);
+        }
+
+        // Restore the previous mirror before reporting the original failure.
+        async.eachSeries(appliedTransactions.reverse(), (transaction, next) => {
+          modules.transactions.undoUnconfirmed(transaction, next);
+        }, function (undoErr) {
+          if (undoErr) {
+            const recoveryError = new UnconfirmedWriteError(undoErr);
+            modules.transactions.recoverUnconfirmedState(recoveryError);
+            return setImmediate(seriesCb, recoveryError);
+          }
+
+          return modules.transactions.applyUnconfirmedIds(rewoundTransactionIds, function (restoreErr) {
+            return setImmediate(seriesCb, restoreErr || applyErr);
+          });
+        });
       });
     },
     // Block and transactions are ok.
@@ -554,7 +555,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
 
       // Nullify large objects.
       // Prevents memory leak during synchronization.
-      appliedTransactions = unconfirmedTransactionIds = block = null;
+      appliedTransactions = unconfirmedTransactionIds = rewoundTransactionIds = block = null;
 
       // Finish here if snapshotting.
       // FIXME: Not the best place to do that

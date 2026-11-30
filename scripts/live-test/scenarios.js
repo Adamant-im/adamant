@@ -2899,13 +2899,15 @@ async function runTransactionHappyPathScenario (context) {
       tx.createSignatureTransaction(signatureAccount, secondSignatureKey),
       'second-signature registration'
   );
-  await submitAcceptedTransaction(
-      context,
-      client,
-      transactions,
-      tx.createMultisignatureTransaction(multisignatureAccount, [multisignatureMember]),
-      'multisignature registration'
-  );
+  const registration = tx.createMultisignatureTransaction(multisignatureAccount, [multisignatureMember]);
+  await submitTransaction(context, client, '/api/transactions', { transaction: registration }, 'multisignature registration');
+  transactions.push(publicTransaction(registration, 'multisignature registration'));
+  const observers = context.target.transactionObservationNodes || context.target.nodes;
+  const registrations = await Promise.all(observers.map((node) => {
+    return waitForTransactionConfirmation(context, context.clientFor(node), registration.id, 'multisignature registration');
+  }));
+  context.assert(new Set(registrations.map((entry) => entry.blockId)).size === 1,
+      'Multisignature registration must be confirmed in the same block on every observed node.');
 
   const dappName = 'live' + crypto.randomBytes(5).toString('hex');
   const dappLink = 'https://example.com/' + dappName + '.zip';

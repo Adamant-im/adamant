@@ -224,11 +224,12 @@ describe('GET /api/transactions', function () {
     var offset = 0;
     var orderBy = 'amount:asc';
     var minAmount = 20 * 100000000;
-    var maxAmount = constants.maxAmount / 10000000;
+    var maxAmount = 100 * 100000000;
 
     var params = [
       'minAmount=' + minAmount,
       'and:maxAmount=' + maxAmount,
+      'and:recipientId=' + account2.address,
       'limit=' + limit,
       'offset=' + offset,
       'orderBy=' + orderBy
@@ -253,12 +254,13 @@ describe('GET /api/transactions', function () {
     const limit = 10;
     const offset = 0;
     const orderBy = 'fee:asc';
-    const minFee = constants.fees.delegate;
-    const maxFee = constants.fees.delegate;
+    const minFee = constants.fees.send;
+    const maxFee = constants.fees.send;
 
     var params = [
       'minFee=' + minFee,
       'and:maxFee=' + maxFee,
+      'and:recipientId=' + account2.address,
       'limit=' + limit,
       'offset=' + offset,
       'orderBy=' + orderBy
@@ -830,6 +832,7 @@ describe('Client-signed publishing', function () {
 
   var holder = node.randomAccount();
   var secondKey = node.randomAccount();
+  var recipient = node.randomAccount();
   var transaction;
 
   function nowTimestamp () {
@@ -842,7 +845,7 @@ describe('Client-signed publishing', function () {
       amount: 100000,
       senderPublicKey: sender.publicKeyHex,
       senderId: sender.address,
-      recipientId: node.iAccount.address,
+      recipientId: recipient.address,
       timestamp: nowTimestamp(),
       asset: {}
     };

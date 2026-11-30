@@ -10,6 +10,7 @@ var extend = require('extend');
 var slots = require('../helpers/slots.js');
 var sql = require('../sql/transactions.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 const Consensus = require('./consensus/consensus.js');
 // Private fields
 var self, modules, __private = {};
@@ -436,7 +437,7 @@ Transaction.prototype.checkConfirmed = function (trs, cb) {
     if (err) {
       return setImmediate(cb, err);
     } else if (count > 0) {
-      return setImmediate(cb, 'Transaction is already confirmed: ' + trs.id);
+      return setImmediate(cb, 'Transaction is already confirmed: ' + trs.id, true);
     } else {
       return setImmediate(cb);
     }
@@ -1004,16 +1005,19 @@ Transaction.prototype.applyUnconfirmed = function (trs, sender, requester, cb) {
   this.scope.account.merge(sender.address, {
     u_balance: -amount
   }, function (err, sender) {
-    if (err) {
-      return setImmediate(cb, err);
+    if (err || !sender) {
+      return setImmediate(cb, new UnconfirmedWriteError(err || 'Sender missing after balance debit'));
     }
 
     __private.types[trs.type].applyUnconfirmed.call(this, trs, sender, function (err) {
+      if (err instanceof UnconfirmedWriteError) {
+        return setImmediate(cb, err);
+      }
       if (err) {
         this.scope.account.merge(sender.address, {
           u_balance: amount
         }, function (err2) {
-          return setImmediate(cb, err2 || err);
+          return setImmediate(cb, err2 ? new UnconfirmedWriteError(err2) : err);
         });
       } else {
         return setImmediate(cb);
@@ -1024,8 +1028,8 @@ Transaction.prototype.applyUnconfirmed = function (trs, sender, requester, cb) {
 
 /**
  * Merges account into sender address with unconfirmed balance trs amount.
- * Calls `undoUnconfirmed` based on trs type (privateTypes). If error merge
- * account with negative amount.
+ * Calls the asset undo after crediting the unconfirmed balance. A failed write
+ * or read-back requires recovery before any further state changes.
  * @param {transaction} trs
  * @param {account} sender
  * @param {Function} cb - Callback function
@@ -1041,21 +1045,13 @@ Transaction.prototype.undoUnconfirmed = function (trs, sender, cb) {
   this.scope.account.merge(sender.address, {
     u_balance: amount
   }, function (err, sender) {
-    if (err) {
-      return setImmediate(cb, err);
+    if (err || !sender) {
+      return setImmediate(cb, new UnconfirmedWriteError(err || 'Sender missing after balance credit'));
     }
 
     __private.types[trs.type].undoUnconfirmed.call(this, trs, sender, function (err) {
-      if (err) {
-        this.scope.account.merge(sender.address, {
-          u_balance: -amount
-        }, function (err2) {
-          return setImmediate(cb, err2 || err);
-        });
-      } else {
-        return setImmediate(cb);
-      }
-    }.bind(this));
+      return setImmediate(cb, err ? new UnconfirmedWriteError(err) : null);
+    });
   }.bind(this));
 };
 

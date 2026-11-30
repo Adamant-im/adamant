@@ -4,12 +4,14 @@ const { expect } = require('chai');
 
 const Chain = require('../../../../modules/blocks/chain.js');
 const Sequence = require('../../../../helpers/sequence.js');
+const UnconfirmedWriteError = require('../../../../helpers/unconfirmedWriteError.js');
 
 describe('blocks/chain applyBlock serialization', () => {
   let chain;
   let balancesSequence;
   let events;
   let active;
+  let bound;
 
   const noop = () => {};
   const logger = { trace: noop, debug: noop, info: noop, log: noop, warn: noop, error: noop };
@@ -20,7 +22,7 @@ describe('blocks/chain applyBlock serialization', () => {
     balancesSequence = new Sequence({});
 
     chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, null);
-    chain.onBind({
+    bound = {
       accounts: {},
       blocks: {
         isActive: {
@@ -42,7 +44,7 @@ describe('blocks/chain applyBlock serialization', () => {
       transactions: {
         undoUnconfirmedList: (cb) => {
           events.push('undoUnconfirmedList');
-          setImmediate(cb, null, []);
+          setImmediate(cb, null, [], []);
         },
         applyUnconfirmedIds: (ids, cb) => {
           events.push('applyUnconfirmedIds');
@@ -50,7 +52,8 @@ describe('blocks/chain applyBlock serialization', () => {
         }
       },
       memCheckpoints: null
-    });
+    };
+    chain.onBind(bound);
   });
 
   it('should not start applying a block while another balancesSequence task runs', (done) => {
@@ -99,5 +102,48 @@ describe('blocks/chain applyBlock serialization', () => {
       expect(events).to.deep.equal(['undoUnconfirmedList', 'tick', 'applyUnconfirmedIds', 'pool']);
       done();
     });
+  });
+
+  it('should rewind staged transactions and preserve the application error', (done) => {
+    const first = { id: 'a' };
+    const second = { id: 'b' };
+    bound.transactions.undoUnconfirmedList = (cb) => {
+      events.push('undoUnconfirmedList');
+      setImmediate(cb, null, ['rewound', 'already-undone'], ['rewound']);
+    };
+    bound.transactions.applyUnconfirmedIds = (ids, cb) => {
+      events.push('restored:' + ids.join(','));
+      setImmediate(cb);
+    };
+    bound.accounts.setAccountAndGet = (filter, cb) => setImmediate(cb, null, {});
+    bound.transactions.applyUnconfirmed = (transaction, sender, cb) => {
+      events.push('apply:' + transaction.id);
+      setImmediate(cb, transaction === second ? 'Staging failed' : null);
+    };
+    bound.transactions.undoUnconfirmed = (transaction, cb) => {
+      events.push('undo:' + transaction.id);
+      setImmediate(cb);
+    };
+
+    chain.applyBlock({ id: '3', height: 4, transactions: [first, second] }, false, (err) => {
+      expect(err).to.equal('Staging failed');
+      expect(events).to.deep.equal(['undoUnconfirmedList', 'apply:a', 'apply:b', 'undo:a', 'restored:rewound']);
+      expect(active).to.equal(false);
+      done();
+    }, false);
+  });
+
+  it('should clear the activity flag when a sequence closes with a block queued', (done) => {
+    const error = new UnconfirmedWriteError('Write outcome unavailable');
+    balancesSequence.add((cb) => {
+      balancesSequence.close(error);
+      cb();
+    });
+    chain.applyBlock({ id: '4', height: 5, transactions: [] }, false, (err) => {
+      expect(err).to.equal(error);
+      expect(events).to.deep.equal([]);
+      expect(active).to.equal(false);
+      done();
+    }, false);
   });
 });

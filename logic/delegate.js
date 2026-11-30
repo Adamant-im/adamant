@@ -1,6 +1,7 @@
 'use strict';
 
 var constants = require('../helpers/constants.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 
 // Private fields
 var modules, library;
@@ -254,7 +255,9 @@ Delegate.prototype.applyUnconfirmed = function (trs, sender, cb) {
     data.u_username = trs.asset.delegate.username;
   }
 
-  modules.accounts.setAccountAndGet(data, cb);
+  modules.accounts.setAccountAndGet(data, function (err) {
+    return setImmediate(cb, err ? new UnconfirmedWriteError(err) : null);
+  });
 };
 
 /**

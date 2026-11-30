@@ -13,6 +13,7 @@ var TransactionPool = require('../logic/transactionPool.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
 const { preparePaging } = require('../helpers/pagination.js');
 const { hasNodeSigningField, NODE_SIGNING_ERROR } = require('../helpers/clientSigning.js');
+const UnconfirmedWriteError = require('../helpers/unconfirmedWriteError.js');
 var Transfer = require('../logic/transfer.js');
 
 // Private fields
@@ -728,25 +729,6 @@ Transactions.prototype.removeUnconfirmedTransaction = function (id) {
 };
 
 /**
- * Removes a transaction from the pool, undoing its unconfirmed effects first if
- * they are applied. Runs in balancesSequence, like every other pool mutation.
- * @implements {transactionPool.dropUnconfirmedTransaction}
- * @param {transaction} transaction
- * @param {function} cb - Callback function.
- * @param {function} [shouldStop] - Checked again once the lock is held: a sync
- *   run aborted while this write waited must not mutate the pool afterwards.
- */
-Transactions.prototype.dropUnconfirmedTransaction = function (transaction, cb, shouldStop) {
-  library.balancesSequence.add(function (sequenceCb) {
-    if (shouldStop && shouldStop()) {
-      return setImmediate(sequenceCb);
-    }
-
-    __private.transactionPool.dropUnconfirmedTransaction(transaction, sequenceCb);
-  }, cb);
-};
-
-/**
  * Checks kind of unconfirmed transaction and process it, resets queue
  * if limit reached.
  * @param {transaction} transaction
@@ -884,8 +866,23 @@ Transactions.prototype.undoUnconfirmed = function (transaction, cb) {
     if (err) {
       return setImmediate(cb, err);
     }
+    if (!sender) {
+      return setImmediate(cb, new UnconfirmedWriteError('Sender account is missing during undo'));
+    }
     library.logic.transaction.undoUnconfirmed(transaction, sender, cb);
   });
+};
+
+/**
+ * Stops further balance mutations and requests graceful failure recovery.
+ * Startup restores the unconfirmed mirror from the confirmed state.
+ * @param {UnconfirmedWriteError} err Recovery reason.
+ */
+Transactions.prototype.recoverUnconfirmedState = function (err) {
+  if (library.balancesSequence.close(err)) {
+    library.logger.error('transactions', err.message, err.cause);
+    process.emit('cleanup');
+  }
 };
 
 /**
@@ -960,6 +957,9 @@ Transactions.prototype.onBind = function (scope) {
  * @param {function} cb - Callback function, called with the pooled transaction.
  */
 Transactions.prototype.publishClientTransaction = function (data, cb) {
+  data = { ...data };
+  delete data.bundled;
+
   library.balancesSequence.add(function (sequenceCb) {
     modules.accounts.setAccountAndGet({ publicKey: data.senderPublicKey }, function (err, account) {
       if (err) {

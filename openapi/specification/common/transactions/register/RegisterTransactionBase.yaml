@@ -22,9 +22,13 @@ properties:
   signSignature:
     type: string
     description: Signature with the second key pair, over the transaction bytes that include `signature`. Required for accounts with a second signature; the node never accepts the second passphrase.
-  requesterPublicKey:
-    type: string
-    description: Public key of the multisignature member that requests the transaction, if any.
+  signatures:
+    type: array
+    maxItems: 16
+    items:
+      type: string
+      pattern: '^[0-9a-fA-F]{128}$'
+    description: Client-collected member signatures. For multisignature registration, include a signature from each member in the key group.
   timestampMs:
     type: integer
     description: Optional transaction time measured in milliseconds since the ADAMANT epoch. Supported by upgraded nodes and stored in consensus-sensitive transaction data after the `spaceship` activation. If provided, clients should derive `timestamp` from the same value using `Math.floor(timestampMs / 1000)`; `round` or `ceil` can create an invalid timestamp pair.

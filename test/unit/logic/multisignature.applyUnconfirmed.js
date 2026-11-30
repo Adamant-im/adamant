@@ -3,6 +3,7 @@
 const { expect } = require('chai');
 
 const Multisignature = require('../../../logic/multisignature.js');
+const UnconfirmedWriteError = require('../../../helpers/unconfirmedWriteError.js');
 
 // Multisignature.applyUnconfirmed used to drop the account.merge error and keep
 // its pending flag. The pool then marked the transaction applied although the
@@ -34,7 +35,8 @@ describe('Multisignature.applyUnconfirmed', () => {
     const sender = { address: 'U100000000000000001' };
 
     applyWith((address, diff, cb) => setImmediate(cb, 'write failed'), sender, (err) => {
-      expect(err).to.equal('write failed');
+      expect(err).to.be.instanceOf(UnconfirmedWriteError);
+      expect(err.cause).to.equal('write failed');
 
       // The slot is free again, so a retry is not refused as pending.
       applyWith((address, diff, cb) => setImmediate(cb), sender, (retryErr) => {

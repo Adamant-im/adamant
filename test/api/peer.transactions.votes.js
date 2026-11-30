@@ -52,8 +52,6 @@ function waitForVoteCount (expected, retries, done) {
 }
 
 function postVotes (params, done) {
-  var blocksToWait = Math.ceil(params.delegates.length / node.constants.maxTxsPerBlock) * 20;
-
   node.async.eachSeries(params.delegates, function (delegate, eachCb) {
     let transaction = node.createVoteTransaction({
       keyPair: account.keypair,
@@ -64,11 +62,7 @@ function postVotes (params, done) {
       params.voteCb(err, res);
       return eachCb();
     });
-  }, function (err) {
-    node.waitForBlocks(blocksToWait, function (err) {
-      return done(err);
-    });
-  });
+  }, done);
 }
 
 function postVote (transaction, done) {
@@ -433,9 +427,6 @@ describe('POST /peer/transactions after registering a new delegate', function ()
             node.expect(res.body).to.have.property('success').to.be.true;
           }
         }, seriesCb);
-      },
-      function (seriesCb) {
-        return node.onNewBlock(seriesCb);
       },
       function (seriesCb) {
         waitForVoteCount(77, 120, seriesCb);

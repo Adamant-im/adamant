@@ -22,6 +22,7 @@ The node no longer accepts passphrases. Every transaction must be signed by the 
 - Block application, the transaction pool fill, expiry and the sync-time undo/apply of unconfirmed transactions now run under one lock, so a queued transaction can no longer be applied in the middle of a block ([#313](https://github.com/Adamant-im/adamant/issues/313)).
 - Unconfirmed delegate registrations no longer write the confirmed `isDelegate`/`username` fields.
 - Expired unconfirmed transactions are undone before they leave the pool, and sync no longer undoes pooled transactions twice, so the `u_*` mirror in `mem_accounts` stays consistent until restart.
+- If a storage failure leaves an unconfirmed write uncertain, the node drains balance processing and exits with a failure status. A restart restores the unconfirmed mirror from the confirmed state.
 
 ## v0.11.1 Patch Release
 

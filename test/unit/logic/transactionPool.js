@@ -2,6 +2,7 @@ const { expect } = require('chai');
 const { removeQueuedJobs } = require('../../common/globalAfter.js');
 
 const TransactionPool = require('../../../logic/transactionPool.js');
+const UnconfirmedWriteError = require('../../../helpers/unconfirmedWriteError.js');
 
 describe('TransactionPool', () => {
   let transactionPool;
@@ -355,7 +356,8 @@ describe('TransactionPool', () => {
           {
             process: (transaction, sender, requester, cb) => setImmediate(cb),
             objectNormalize: (transaction) => transaction,
-            verify: (transaction, sender, cb) => setImmediate(cb)
+            verify: (transaction, sender, cb) => setImmediate(cb),
+            ready: (transaction) => transaction.signatures.length === 1
           },
           { message: () => {} },
           { info: () => {}, error: () => {}, debug: () => {}, log: () => {} }
@@ -387,6 +389,15 @@ describe('TransactionPool', () => {
       transactionPool.fillPool(cb);
     }
 
+    it('should make a verified multisignature registration with all member signatures ready', (done) => {
+      const registration = { ...tx('a', 10), type: 4, signatures: ['a'.repeat(128)] };
+      transactionPool.processUnconfirmedTransaction(registration, false, (err) => {
+        expect(err).to.not.exist;
+        expect(transactionPool.getMultisignatureTransactionList(false, true)).to.deep.equal([registration]);
+        done();
+      });
+    });
+
     it('should apply a pooled transaction only once', (done) => {
       fill([tx('a', 10)], () => {
         expect(ledger).to.equal(990);
@@ -402,15 +413,17 @@ describe('TransactionPool', () => {
 
     it('should undo a pooled transaction only once when the list is undone twice', (done) => {
       fill([tx('a', 10)], () => {
-        transactionPool.undoUnconfirmedList((err, firstIds) => {
+        transactionPool.undoUnconfirmedList((err, firstIds, firstRewound) => {
           expect(err).to.not.exist;
-          transactionPool.undoUnconfirmedList((err, secondIds) => {
+          transactionPool.undoUnconfirmedList((err, secondIds, secondRewound) => {
             expect(err).to.not.exist;
             expect(calls.undo).to.equal(1);
             expect(ledger).to.equal(1000);
             // Both calls report every pooled id so the caller re-applies them.
             expect(firstIds).to.eql(['a']);
             expect(secondIds).to.eql(['a']);
+            expect(firstRewound).to.eql(['a']);
+            expect(secondRewound).to.eql([]);
             done();
           });
         });
@@ -533,6 +546,27 @@ describe('TransactionPool', () => {
     });
 
     describe('undo failures', () => {
+      it('should request recovery and retain a transaction after an uncertain undo', (done) => {
+        const failure = new UnconfirmedWriteError('Storage error');
+        let recovery;
+        fill([tx('a', 10)], () => {
+          transactionPool.bind(
+              {},
+              {
+                undoUnconfirmed: (transaction, cb) => setImmediate(cb, failure),
+                recoverUnconfirmedState: (err) => { recovery = err; }
+              },
+              { syncing: () => false }
+          );
+          transactionPool.dropUnconfirmedTransaction({ id: 'a' }, (err) => {
+            expect(err).to.equal(failure);
+            expect(recovery).to.equal(failure);
+            expect(transactionPool.isUnconfirmedApplied('a')).to.equal(true);
+            done();
+          });
+        });
+      });
+
       it('should keep an applied transaction whose undo fails on drop', (done) => {
         fill([tx('a', 10)], () => {
           transactionPool.bind(
@@ -554,7 +588,19 @@ describe('TransactionPool', () => {
         fill([tx('a', 10), tx('b', 20)], () => {
           transactionPool.bind(
               { setAccountAndGet: (data, cb) => setImmediate(cb, null, { publicKey: SENDER }) },
-              { undoUnconfirmed: (transaction, cb) => setImmediate(cb, 'db down') },
+              {
+                applyUnconfirmed: (transaction, sender, cb) => {
+                  ledger -= transaction.amount;
+                  setImmediate(cb);
+                },
+                undoUnconfirmed: (transaction, cb) => {
+                  if (transaction.id === 'a') {
+                    return setImmediate(cb, 'db down');
+                  }
+                  ledger += transaction.amount;
+                  return setImmediate(cb);
+                }
+              },
               { syncing: () => false }
           );
 
@@ -562,6 +608,7 @@ describe('TransactionPool', () => {
             expect(err).to.equal('db down');
             expect(transactionPool.isUnconfirmedApplied('a')).to.equal(true);
             expect(transactionPool.isUnconfirmedApplied('b')).to.equal(true);
+            expect(ledger).to.equal(970);
             done();
           });
         });

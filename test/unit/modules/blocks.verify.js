@@ -100,11 +100,8 @@ describe('blocks verify - processBlock shouldStop gate', function () {
   });
 });
 
-// The fork-2 branch in checkTransaction() writes to the volatile unconfirmed
-// pool (dropUnconfirmedTransaction) before the apply gate. When the run is aborted that
-// pre-apply write must be skipped too, so the abort boundary is explicit for
-// every pre-apply state mutation.
-describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () {
+// Both confirmation lookup outcomes leave the pool untouched.
+describe('blocks verify - confirmation lookup', function () {
   let verify;
   let logger;
   let db;
@@ -122,8 +119,7 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
     blockLogic = { objectNormalize: (b) => b };
     transactionLogic = {
       getId: sinon.stub().returns('t1'),
-      // checkConfirmed errors -> fork-2 path (transaction already confirmed)
-      checkConfirmed: sinon.stub().callsArgWith(1, 'Transaction is already confirmed'),
+      checkConfirmed: sinon.stub().callsArgWith(1, 'Transaction is already confirmed', true),
       verify: sinon.stub().callsArgWith(2, null)
     };
     transactions = {
@@ -146,7 +142,7 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
     });
   });
 
-  it('skips the unconfirmed undo write when the run is aborted', function (done) {
+  it('reports a confirmed duplicate without changing the pool', function (done) {
     verify.processBlock(block, false, function (err) {
       expect(err).to.equal('Transaction is already confirmed');
       expect(delegates.fork.calledWith(block, 2)).to.equal(true);
@@ -157,18 +153,13 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
     }, true, () => true);
   });
 
-  it('performs the unconfirmed undo write when the run is not aborted', function (done) {
+  it('aborts on a lookup failure without reporting a fork or changing the pool', function (done) {
+    transactionLogic.checkConfirmed.callsArgWith(1, 'Database lookup failed');
     verify.processBlock(block, false, function (err) {
-      expect(err).to.equal('Transaction is already confirmed');
-      // The pool decides whether the transaction was applied; verify never undoes
-      // the block's copy directly.
+      expect(err).to.equal('Database lookup failed');
+      expect(delegates.fork.called).to.equal(false);
       expect(transactions.undoUnconfirmed.called).to.equal(false);
-      expect(transactions.dropUnconfirmedTransaction.calledOnce).to.equal(true);
-      expect(transactions.dropUnconfirmedTransaction.firstCall.args[0].id).to.equal('t1');
-      // The sync stop predicate is passed on so the write is skipped if the run
-      // is aborted while it waits for balancesSequence.
-      expect(transactions.dropUnconfirmedTransaction.firstCall.args[2]).to.be.a('function');
-      expect(transactions.dropUnconfirmedTransaction.firstCall.args[2]()).to.equal(false);
+      expect(transactions.dropUnconfirmedTransaction.called).to.equal(false);
       expect(applyBlock.called).to.equal(false);
       done();
     }, true, () => false);

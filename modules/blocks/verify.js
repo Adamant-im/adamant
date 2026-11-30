@@ -38,13 +38,10 @@ function Verify (logger, block, transaction, db) {
  * @param  {object}   block Block object
  * @param  {object}   transaction Transaction object
  * @param  {Function} cb Callback function
- * @param  {Function} [shouldStop] Optional predicate; when it returns true the
- *   fork-2 unconfirmed-pool write is skipped so an aborted sync run performs no
- *   pre-apply state mutation.
  * @return {Function} cb Callback function from params (through setImmediate)
  * @return {object}   cb.err Error if occurred
  */
-__private.checkTransaction = function (block, transaction, cb, shouldStop) {
+__private.checkTransaction = function (block, transaction, cb) {
   async.waterfall([
     function (waterCb) {
       try {
@@ -59,32 +56,12 @@ __private.checkTransaction = function (block, transaction, cb, shouldStop) {
       return setImmediate(waterCb);
     },
     function (waterCb) {
-      // Check if transaction is already in database, otherwise fork 2.
-      // DATABASE: read only
-      library.logic.transaction.checkConfirmed(transaction, function (err) {
-        if (err) {
-          // Fork: Transaction already confirmed.
+      // A failed lookup is not evidence of a fork. Leave the pool untouched.
+      library.logic.transaction.checkConfirmed(transaction, function (err, confirmed) {
+        if (confirmed) {
           modules.delegates.fork(block, 2);
-
-          if (shouldStop && shouldStop()) {
-            // Sync aborted: do not mutate the volatile unconfirmed pool. The
-            // block is rejected anyway and the pool is rebuilt on the next run.
-            library.logger.debug('blocks', 'Skipping unconfirmed undo: sync aborted', { id: transaction.id });
-            return setImmediate(waterCb, err);
-          }
-
-          // Drop the offending transaction from the pool. Its unconfirmed effects
-          // are undone only if this node applied it: the block's copy is usually
-          // not in the pool at all (the pool rejects confirmed transactions), and
-          // undoing it unconditionally credited u_balance and cleared u_* fields
-          // that this node had never set.
-          // DATABASE: write
-          modules.transactions.dropUnconfirmedTransaction(transaction, function (err2) {
-            return setImmediate(waterCb, err2 || err);
-          }, shouldStop);
-        } else {
-          return setImmediate(waterCb);
         }
+        return setImmediate(waterCb, err);
       });
     },
     function (waterCb) {
@@ -537,7 +514,7 @@ Verify.prototype.processBlock = function (block, broadcast, cb, saveBlock, shoul
     checkTransactions: function (seriesCb) {
       // Check against the mem_* tables that we can perform the transactions included in the block
       async.eachSeries(block.transactions, function (transaction, eachSeriesCb) {
-        __private.checkTransaction(block, transaction, eachSeriesCb, shouldStop);
+        __private.checkTransaction(block, transaction, eachSeriesCb);
       }, function (err) {
         return setImmediate(seriesCb, err);
       });
