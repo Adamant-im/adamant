@@ -5,7 +5,11 @@ var fs = require('fs');
 var node = require('./../node.js');
 var path = require('path');
 
+// Legacy routes that signed on the node with a passphrase, or that served
+// unused DApp and multisignature listings. They must answer exactly like any
+// other unknown route, whatever the request carries.
 var removedRoutes = [
+  // DApp runtime routes removed earlier
   { method: 'put', path: '/api/dapps' },
   { method: 'put', path: '/api/dapps/transaction' },
   { method: 'put', path: '/api/dapps/withdrawal' },
@@ -19,14 +23,29 @@ var removedRoutes = [
   { method: 'get', path: '/api/dapps/uninstalling' },
   { method: 'get', path: '/api/dapps/launched' },
   { method: 'get', path: '/api/dapps/ismasterpasswordenabled' },
-  { method: 'get', path: '/api/dapps/1/api/status' }
+  { method: 'get', path: '/api/dapps/1/api/status' },
+  // DApp listings
+  { method: 'get', path: '/api/dapps' },
+  { method: 'get', path: '/api/dapps/get?id=1' },
+  { method: 'get', path: '/api/dapps/search?q=live' },
+  { method: 'get', path: '/api/dapps/categories' },
+  // Node-side signing and unused multisignature listings
+  { method: 'put', path: '/api/signatures' },
+  { method: 'get', path: '/api/signatures/fee' },
+  { method: 'put', path: '/api/multisignatures' },
+  { method: 'post', path: '/api/multisignatures/sign' },
+  { method: 'get', path: '/api/multisignatures/pending?publicKey=' + '00'.repeat(32) },
+  { method: 'get', path: '/api/multisignatures/accounts?publicKey=' + '00'.repeat(32) },
+  { method: 'get', path: '/api/transactions/multisignatures' },
+  { method: 'get', path: '/api/transactions/multisignatures/get?id=1' },
+  { method: 'get', path: '/api/accounts/getAllAccounts' }
 ];
 
-describe('DApp HTTP API', function () {
+describe('Removed legacy HTTP routes', function () {
   var unknownResponse;
 
   before(async function () {
-    unknownResponse = await request('get', '/api/dapps/not-a-route');
+    unknownResponse = await request('get', '/api/not-a-route');
   });
 
   removedRoutes.forEach(function (route) {
@@ -34,44 +53,13 @@ describe('DApp HTTP API', function () {
       var response = await request(route.method, route.path, {
         id: '1',
         secret: 'must-not-be-used',
+        secondSecret: 'must-not-be-used',
         master: 'must-not-be-used'
       });
 
       node.expect(response.status).to.equal(unknownResponse.status);
       node.expect(response.body).to.deep.equal(unknownResponse.body);
     });
-  });
-
-  it('should retain the read-only categories endpoint', async function () {
-    var response = await request('get', '/api/dapps/categories');
-
-    node.expect(response.status).to.equal(200);
-    node.expect(response.body).to.have.property('success').to.be.true;
-    node.expect(response.body).to.have.property('categories').that.is.an('object');
-  });
-
-  it('should retain database-backed DApp listings', async function () {
-    var response = await request('get', '/api/dapps');
-
-    node.expect(response.status).to.equal(200);
-    node.expect(response.body).to.have.property('success').to.be.true;
-    node.expect(response.body).to.have.property('dapps').that.is.an('array');
-  });
-
-  it('should reject the retired installed search filter explicitly', async function () {
-    var response = await request('get', '/api/dapps/search?q=live&installed=1');
-
-    node.expect(response.status).to.equal(200);
-    node.expect(response.body).to.have.property('success').to.be.false;
-    node.expect(response.body).to.have.property('error').to.equal('The installed filter is no longer supported');
-  });
-
-  it('should retain normal database-backed DApp searches', async function () {
-    var response = await request('get', '/api/dapps/search?q=live');
-
-    node.expect(response.status).to.equal(200);
-    node.expect(response.body).to.have.property('success').to.be.true;
-    node.expect(response.body).to.have.property('dapps').that.is.an('array');
   });
 
   it('should never serve retired public DApp content', async function () {

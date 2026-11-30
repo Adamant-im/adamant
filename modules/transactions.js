@@ -7,17 +7,16 @@ var crypto = require('crypto');
 var extend = require('extend');
 var OrderBy = require('../helpers/orderBy.js');
 const accounts = require('../helpers/accounts');
-var sandboxHelper = require('../helpers/sandbox.js');
 var schema = require('../schema/transactions.js');
 var sql = require('../sql/transactions.js');
 var TransactionPool = require('../logic/transactionPool.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
 const { preparePaging } = require('../helpers/pagination.js');
+const { hasNodeSigningField, NODE_SIGNING_ERROR } = require('../helpers/clientSigning.js');
 var Transfer = require('../logic/transfer.js');
 
 // Private fields
 var __private = {};
-var shared = {};
 var modules;
 var library;
 var self;
@@ -41,7 +40,6 @@ function Transactions (cb, scope) {
     logger: scope.logger,
     db: scope.db,
     schema: scope.schema,
-    ed: scope.ed,
     balancesSequence: scope.balancesSequence,
     logic: {
       transaction: scope.logic.transaction
@@ -461,7 +459,6 @@ Transactions.prototype.transactionInPool = function (id) {
 Transactions.prototype.getUnconfirmedTransaction = function (id) {
   return __private.transactionPool.getUnconfirmedTransaction(id);
 };
-
 
 /**
  * Merge unconfirmed transactions in a sorted array
@@ -910,17 +907,6 @@ Transactions.prototype.fillPool = function (cb) {
 };
 
 /**
- * Calls helpers.sandbox.callMethod().
- * @implements module:helpers#callMethod
- * @param {function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {function} cb - Callback function.
- */
-Transactions.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
-};
-
-/**
  * Checks if `modules` is loaded.
  * @return {boolean} True if `modules` is loaded.
  */
@@ -956,6 +942,48 @@ Transactions.prototype.onBind = function (scope) {
       scope.rounds
   );
 };
+
+/**
+ * Publishes a transaction that the client has already signed: makes sure the
+ * sender account exists, normalizes the transaction with
+ * logic.transaction.publish and adds it to the pool. The node never signs
+ * anything here; signature and second signature checks happen in the pool's
+ * transaction verification, as for transactions received from peers.
+ * Runs in balancesSequence, like every other pool mutation.
+ * @param {object} data - Client-signed transaction.
+ * @param {function} cb - Callback function, called with the pooled transaction.
+ */
+Transactions.prototype.publishClientTransaction = function (data, cb) {
+  library.balancesSequence.add(function (sequenceCb) {
+    modules.accounts.setAccountAndGet({ publicKey: data.senderPublicKey }, function (err, account) {
+      if (err) {
+        return setImmediate(sequenceCb, err);
+      }
+
+      if (!account || !account.publicKey) {
+        return setImmediate(sequenceCb, 'Account not found');
+      }
+
+      var transaction;
+
+      try {
+        transaction = library.logic.transaction.publish(data);
+      } catch (e) {
+        return setImmediate(sequenceCb, e.toString());
+      }
+
+      self.receiveTransactions([transaction], true, sequenceCb);
+    });
+  }, function (err, transactions) {
+    if (err) {
+      return setImmediate(cb, err);
+    }
+
+    return setImmediate(cb, null, transactions[0]);
+  });
+};
+
+__private.knownTransactionTypes = Object.values(transactionTypes).filter(Number.isInteger);
 
 // Shared API
 /**
@@ -1069,14 +1097,6 @@ Transactions.prototype.shared = {
     return __private.getPooledTransactions('getQueuedTransactionList', req, cb);
   },
 
-  getMultisignatureTransaction: function (req, cb) {
-    return __private.getPooledTransaction('getMultisignatureTransaction', req, cb);
-  },
-
-  getMultisignatureTransactions: function (req, cb) {
-    return __private.getPooledTransactions('getMultisignatureTransactionList', req, cb);
-  },
-
   getUnconfirmedTransaction: function (req, cb) {
     return __private.getPooledTransaction('getUnconfirmedTransaction', req, cb);
   },
@@ -1085,137 +1105,47 @@ Transactions.prototype.shared = {
     return __private.getPooledTransactions('getUnconfirmedTransactionList', req, cb);
   },
   processTransactions: function (req, cb) {
+    if (hasNodeSigningField(req.body)) {
+      return setImmediate(cb, NODE_SIGNING_ERROR);
+    }
+
     library.schema.validate(req.body.transaction, schema.processTransactions, function (err) {
       if (err) {
         return setImmediate(cb, err[0].message);
       }
 
-      var query = { address: req.body.transaction.recipientId };
-
-      library.balancesSequence.add(function (cb) {
-        modules.accounts.getAccount(query, function (err, recipient) {
-          if (err) {
-            return setImmediate(cb, err);
-          }
-
-          var recipientId = recipient ? recipient.address : req.body.transaction.recipientId;
-
-          if (!recipientId) {
-            return setImmediate(cb, 'Invalid recipient');
-          }
-
-          if (req.body.multisigAccountPublicKey && req.body.multisigAccountPublicKey !== req.body.transaction.publicKey) {
-            modules.accounts.getAccount({ publicKey: req.body.multisigAccountPublicKey }, function (err, account) {
-              if (err) {
-                return setImmediate(cb, err);
-              }
-
-              if (!account || !account.publicKey) {
-                return setImmediate(cb, 'Multisignature account not found');
-              }
-
-              if (!Array.isArray(account.multisignatures)) {
-                return setImmediate(cb, 'Account does not have multisignatures enabled');
-              }
-
-              if (account.multisignatures.indexOf(req.body.multisigAccountPublicKey.toString('hex')) < 0) {
-                return setImmediate(cb, 'Account does not belong to multisignature group');
-              }
-
-              modules.accounts.getAccount({ publicKey: req.body.multisigAccountPublicKey }, function (err, requester) {
-                if (err) {
-                  return setImmediate(cb, err);
-                }
-
-                if (!requester || !requester.publicKey) {
-                  return setImmediate(cb, 'Requester not found');
-                }
-
-                if (requester.secondSignature && !req.body.secondSecret) {
-                  return setImmediate(cb, 'Missing requester second passphrase');
-                }
-
-                if (requester.publicKey === account.publicKey) {
-                  return setImmediate(cb, 'Invalid requester public key');
-                }
-
-                var secondKeypair = null;
-
-                if (requester.secondSignature) {
-                  var secondHash = library.ed.createPassPhraseHash(req.body.secondSecret);
-                  secondKeypair = library.ed.makeKeypair(secondHash);
-                }
-
-                var transaction;
-
-                try {
-                  transaction = library.logic.transaction.create({
-                    type: transactionTypes.SEND,
-                    amount: req.body.amount,
-                    sender: account,
-                    recipientId: recipientId,
-                    keypair: null,
-                    requester: null,
-                    secondKeypair: secondKeypair
-                  });
-                } catch (e) {
-                  return setImmediate(cb, e.toString());
-                }
-
-                modules.transactions.receiveTransactions([transaction], true, cb);
-              });
-            });
-          } else {
-            modules.accounts.setAccountAndGet({ publicKey: req.body.transaction.senderPublicKey }, function (err, account) {
-              if (err) {
-                return setImmediate(cb, err);
-              }
-
-              if (!account || !account.publicKey) {
-                return setImmediate(cb, 'Account not found');
-              }
-
-              if (account.secondSignature && !req.body.secondSecret) {
-                return setImmediate(cb, 'Missing second passphrase');
-              }
-
-              var secondKeypair = null;
-
-              if (account.secondSignature) {
-                var secondHash = library.ed.createPassPhraseHash(req.body.secondSecret);
-                secondKeypair = library.ed.makeKeypair(secondHash);
-              }
-
-              var transaction;
-
-              try {
-                transaction = library.logic.transaction.publish(req.body.transaction);
-              } catch (e) {
-                return setImmediate(cb, e.toString());
-              }
-
-              modules.transactions.receiveTransactions([transaction], true, cb);
-            });
-          }
-        });
-      }, function (err, transaction) {
+      self.publishClientTransaction(req.body.transaction, function (err, transaction) {
         if (err) {
           return setImmediate(cb, err);
         }
 
-        return setImmediate(cb, null, { transactionId: transaction[0].id });
+        return setImmediate(cb, null, { transactionId: transaction.id });
       });
     });
   },
   postTransactions: function (req, cb) {
-    const tType = req.body.transaction !== undefined ? req.body.transaction.type : req.body.type;
-    switch (tType) {
+    // Universal publish endpoint: answers every request, for every type.
+    var transaction = req.body && req.body.transaction;
+
+    if (hasNodeSigningField(req.body)) {
+      return setImmediate(cb, NODE_SIGNING_ERROR);
+    }
+
+    if (!transaction || typeof transaction !== 'object' || Array.isArray(transaction)) {
+      return setImmediate(cb, 'Missing transaction');
+    }
+
+    if (!Number.isInteger(transaction.type) || !__private.knownTransactionTypes.includes(transaction.type)) {
+      return setImmediate(cb, 'Unknown transaction type ' + transaction.type);
+    }
+
+    switch (transaction.type) {
       case transactionTypes.CHAT_MESSAGE:
-        modules.chats.internal.process(req, cb);
-        break;
+        return modules.chats.internal.process(req, cb);
       case transactionTypes.STATE:
-        modules.states.internal.store(req, cb);
-        break;
+        return modules.states.internal.store(req, cb);
+      default:
+        return self.shared.processTransactions(req, cb);
     }
   }
 };

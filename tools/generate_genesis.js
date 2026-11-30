@@ -9,12 +9,6 @@ var ByteBuffer = require('bytebuffer');
 var bignum = require('../helpers/bignum.js');
 var mnemonic = require('bitcore-mnemonic');
 
-var nacl_factory = require('js-nacl');
-var nacl_instance;
-nacl_factory.instantiate(function (nacl) {
-  nacl_instance = nacl;
-});
-
 function shuffle (array) {
   var currentIndex = array.length, temporaryValue, randomIndex;
 
@@ -275,8 +269,7 @@ function createTransaction (recipientId, amount, secret, type, asset) {
   transaction.senderId = accounts.getAddressByPublicKey(keypair.publicKey.toString('hex'));
   transaction.senderPublicKey = keypair.publicKey.toString('hex');
   var hash = crypto.createHash('sha256').update(getBytes(transaction)).digest();
-  var signature = nacl_instance.crypto_sign_detached(hash, new Buffer(keypair.privateKey, 'hex'));
-  transaction.signature = new Buffer(signature).toString('hex');
+  transaction.signature = ed.sign(hash, keypair).toString('hex');
   transaction.id = getId(transaction);
   return transaction;
 }

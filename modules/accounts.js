@@ -6,12 +6,12 @@ var constants = require('../helpers/constants.js');
 var crypto = require('crypto');
 var extend = require('extend');
 var schema = require('../schema/accounts.js');
-var sandboxHelper = require('../helpers/sandbox.js');
+const { hasNodeSigningField, NODE_SIGNING_ERROR } = require('../helpers/clientSigning.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
 var Vote = require('../logic/vote.js');
 
 // Private fields
-var modules, library, self, __private = {}, shared = {};
+var modules, library, self, __private = {};
 
 __private.assetTypes = {};
 __private.blockReward = new BlockReward();
@@ -104,7 +104,6 @@ __private.normalizeTopQuery = function (query) {
  */
 function Accounts (cb, scope) {
   library = {
-    ed: scope.ed,
     accounts: scope.accounts,
     schema: scope.schema,
     balancesSequence: scope.balancesSequence,
@@ -306,18 +305,6 @@ Accounts.prototype.mergeAccountAndGet = function (data, cb) {
   return library.logic.account.merge(address, data, cb);
 };
 
-/**
- * Calls helpers.sandbox.callMethod().
- * @implements module:helpers#callMethod
- * @param {function} call - Method to call.
- * @param {object} args - List of arguments.
- * @param {function} cb - Callback function.
- * @todo verified function and arguments.
- */
-Accounts.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
-};
-
 // Events
 /**
  * Calls Vote.bind() with scope.
@@ -454,6 +441,10 @@ Accounts.prototype.shared = {
     return setImmediate(cb, null, { fee: constants.fees.delegate });
   },
   voteForDelegates: function (req, cb) {
+    if (hasNodeSigningField(req.body)) {
+      return setImmediate(cb, NODE_SIGNING_ERROR);
+    }
+
     const reqBody = typeof req.body?.transaction === 'object' ?
       req.body.transaction : req.body;
 
@@ -462,45 +453,12 @@ Accounts.prototype.shared = {
         return setImmediate(cb, err[0].message);
       }
 
-      var keypair = { publicKey: reqBody.senderPublicKey };
-
-      library.balancesSequence.add(function (cb) {
-        self.setAccountAndGet({ publicKey: keypair.publicKey.toString('hex') }, function (err, account) {
-          if (err) {
-            return setImmediate(cb, err);
-          }
-
-          if (!account || !account.publicKey) {
-            return setImmediate(cb, 'Account not found');
-          }
-
-          if (account.secondSignature && !reqBody.secondSecret) {
-            return setImmediate(cb, 'Invalid second passphrase');
-          }
-
-          var secondKeypair = null;
-
-          if (account.secondSignature) {
-            var secondHash = library.ed.createPassPhraseHash(reqBody.secondSecret);
-            secondKeypair = library.ed.makeKeypair(secondHash);
-          }
-
-          var transaction = reqBody;
-
-          try {
-            transaction = library.logic.transaction.publish(transaction);
-          } catch (e) {
-            return setImmediate(cb, e.toString());
-          }
-
-          modules.transactions.receiveTransactions([transaction], true, cb);
-        });
-      }, function (err, transaction) {
+      modules.transactions.publishClientTransaction(reqBody, function (err, transaction) {
         if (err) {
           return setImmediate(cb, err);
         }
 
-        return setImmediate(cb, null, { transaction: transaction[0] });
+        return setImmediate(cb, null, { transaction: transaction });
       });
     });
   },
@@ -623,10 +581,6 @@ Accounts.prototype.internal = {
         });
       });
     });
-  },
-
-  getAllAccounts: function (req, cb) {
-    return setImmediate(cb, null, { success: true, accounts: __private.accounts });
   }
 };
 

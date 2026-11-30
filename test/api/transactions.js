@@ -819,3 +819,167 @@ describe('POST /api/transactions', function () {
     });
   });
 });
+
+// The publish endpoints accept only transactions the client has signed. A
+// passphrase is never sent to the node, including the second passphrase of an
+// account with a second signature: its transactions carry signSignature, which
+// consensus verification requires.
+describe('Client-signed publishing', function () {
+  var NODE_SIGNING_ERROR = require('../../helpers/clientSigning.js').NODE_SIGNING_ERROR;
+  var Signature = require('../../logic/signature.js');
+
+  var holder = node.randomAccount();
+  var secondKey = node.randomAccount();
+  var transaction;
+
+  function nowTimestamp () {
+    return Math.floor((Date.now() - constants.epochTime.getTime()) / 1000);
+  }
+
+  function signedTransfer (sender, options) {
+    var trs = {
+      type: transactionTypes.SEND,
+      amount: 100000,
+      senderPublicKey: sender.publicKeyHex,
+      senderId: sender.address,
+      recipientId: node.iAccount.address,
+      timestamp: nowTimestamp(),
+      asset: {}
+    };
+
+    trs.signature = transaction.sign(sender.keypair, trs);
+
+    if (options && options.secondKeypair) {
+      trs.signSignature = transaction.sign(options.secondKeypair, trs);
+    }
+
+    return trs;
+  }
+
+  before(function (done) {
+    async.auto({
+      rounds: function (cb) {
+        modulesLoader.initModule(Rounds, modulesLoader.scope, cb);
+      },
+      accountLogic: function (cb) {
+        modulesLoader.initLogicWithDb(AccountLogic, cb);
+      },
+      transaction: ['accountLogic', function (result, cb) {
+        modulesLoader.initLogicWithDb(Transaction, cb, {
+          ed: require('../../helpers/ed'),
+          account: result.accountLogic
+        });
+      }]
+    }, function (err, result) {
+      if (err) {
+        return done(err);
+      }
+
+      transaction = result.transaction;
+      transaction.bindModules(result);
+      transaction.attachAssetType(transactionTypes.SEND, new Transfer());
+      transaction.attachAssetType(transactionTypes.SIGNATURE, new Signature());
+
+      sendADM2voter({
+        secret: node.iAccount.password,
+        amount: 100 * node.normalizer,
+        recipientId: holder.address
+      }, function (err, res) {
+        node.expect(res.body).to.have.property('success').to.be.true;
+        node.onNewBlock(done);
+      });
+    });
+  });
+
+  var endpoints = [
+    { path: '/api/transactions', body: function (trs, extra) { return Object.assign({ transaction: trs }, extra); } },
+    { path: '/api/transactions/process', body: function (trs, extra) { return Object.assign({ transaction: trs }, extra); } },
+    { path: '/api/chats/process', body: function (trs, extra) { return Object.assign({ transaction: trs }, extra); } },
+    { path: '/api/states/store', body: function (trs, extra) { return Object.assign({ transaction: trs }, extra); } },
+    { path: '/api/accounts/delegates', body: function (trs, extra) { return Object.assign({}, trs, extra); } },
+    { path: '/api/delegates', body: function (trs, extra) { return Object.assign({}, trs, extra); } }
+  ];
+
+  ['secret', 'secondSecret', 'multisigAccountPublicKey'].forEach(function (field) {
+    endpoints.forEach(function (endpoint) {
+      it('POST ' + endpoint.path + ' should reject a request carrying ' + field, function (done) {
+        var extra = {};
+        extra[field] = field === 'multisigAccountPublicKey' ? holder.publicKeyHex : holder.password;
+
+        node.post(endpoint.path, endpoint.body(signedTransfer(holder), extra), function (err, res) {
+          node.expect(res.body).to.have.property('success').to.be.false;
+          node.expect(res.body).to.have.property('error').to.equal(NODE_SIGNING_ERROR);
+          node.expect(JSON.stringify(res.body)).to.not.include(holder.password);
+          done();
+        });
+      });
+    });
+  });
+
+  it('POST /api/transactions should accept a client-signed transfer', function (done) {
+    postTransaction({ transaction: signedTransfer(holder) }, function (err, res) {
+      node.expect(res.body).to.have.property('success').to.be.true;
+      node.expect(res.body).to.have.property('transactionId').that.is.a('string');
+      done();
+    });
+  });
+
+  it('POST /api/transactions should answer a request with an unknown type', function (done) {
+    var trs = signedTransfer(holder);
+    trs.type = 42;
+
+    postTransaction({ transaction: trs }, function (err, res) {
+      node.expect(res.body).to.have.property('success').to.be.false;
+      node.expect(res.body).to.have.property('error').to.equal('Unknown transaction type 42');
+      done();
+    });
+  });
+
+  it('POST /api/transactions should answer a request without a transaction', function (done) {
+    postTransaction({ type: 0 }, function (err, res) {
+      node.expect(res.body).to.have.property('success').to.be.false;
+      node.expect(res.body).to.have.property('error').to.equal('Missing transaction');
+      done();
+    });
+  });
+
+  describe('account with a second signature', function () {
+    before(function (done) {
+      var trs = {
+        type: transactionTypes.SIGNATURE,
+        amount: 0,
+        senderPublicKey: holder.publicKeyHex,
+        senderId: holder.address,
+        recipientId: null,
+        timestamp: nowTimestamp(),
+        asset: { signature: { publicKey: secondKey.publicKeyHex } }
+      };
+      trs.signature = transaction.sign(holder.keypair, trs);
+
+      node.post('/api/transactions/process', { transaction: trs }, function (err, res) {
+        node.expect(res.body).to.have.property('success').to.be.true;
+        node.waitForBlocks(2, done);
+      });
+    });
+
+    it('should accept a pre-signed transfer without secondSecret', function (done) {
+      node.post('/api/transactions/process', {
+        transaction: signedTransfer(holder, { secondKeypair: secondKey.keypair })
+      }, function (err, res) {
+        node.expect(res.body).to.have.property('success').to.be.true;
+        node.expect(res.body).to.have.property('transactionId').that.is.a('string');
+        done();
+      });
+    });
+
+    it('should still reject a transfer without signSignature', function (done) {
+      node.post('/api/transactions/process', {
+        transaction: signedTransfer(holder)
+      }, function (err, res) {
+        node.expect(res.body).to.have.property('success').to.be.false;
+        node.expect(res.body).to.have.property('error').to.match(/second signature/i);
+        done();
+      });
+    });
+  });
+});

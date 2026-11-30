@@ -269,22 +269,6 @@ Transaction.prototype.sign = function (keypair, trs) {
 };
 
 /**
- * Creates a signature based on multiple signatures
- * @param {object} keypair - Contains privateKey and publicKey
- * @param {transaction} trs
- * @implements {getBytes}
- * @implements {crypto.createHash}
- * @implements {scope.ed.sign}
- * @return {signature} sign
- */
-Transaction.prototype.multisign = function (keypair, trs) {
-  var bytes = this.getBytes(trs, true, true);
-  // TODO: check put here if we need to use createPassPhraseHash instead (probably not)
-  var hash = crypto.createHash('sha256').update(bytes).digest();
-  return this.scope.ed.sign(hash, keypair).toString('hex');
-};
-
-/**
  * Calculates transaction id based on transaction
  * @param {transaction} trs
  *

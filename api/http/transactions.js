@@ -13,8 +13,6 @@ var httpApi = require('../../helpers/httpApi');
  *    - get    /count
  *    - get    /queued/get
  *    - get    /queued
- *    - get    /multisignatures/get
- *    - get    /multisignatures
  *    - get    /unconfirmed/get
  *    - get    /unconfirmed
  *    - post   /process
@@ -50,8 +48,6 @@ function TransactionsHttpApi (transactionsModule, app, logger, cache) {
     'get /count': 'getTransactionsCount',
     'get /queued/get': 'getQueuedTransaction',
     'get /queued': 'getQueuedTransactions',
-    'get /multisignatures/get': 'getMultisignatureTransaction',
-    'get /multisignatures': 'getMultisignatureTransactions',
     'get /unconfirmed/get': 'getUnconfirmedTransaction',
     'get /unconfirmed': 'getUnconfirmedTransactions',
     'post /process': 'processTransactions'

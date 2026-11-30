@@ -5,14 +5,13 @@ var constants = require('../helpers/constants.js');
 var createSyncWatchdog = require('../helpers/syncWatchdog.js');
 var jobsQueue = require('../helpers/jobsQueue.js');
 var ip = require('neoip');
-var sandboxHelper = require('../helpers/sandbox.js');
 var schema = require('../schema/loader.js');
 var sql = require('../sql/loader.js');
 
 require('colors');
 
 // Private fields
-var modules, library, self, __private = {}, shared = {};
+var modules, library, self, __private = {};
 
 __private.loaded = false;
 __private.ready = false;
@@ -1140,18 +1139,6 @@ Loader.prototype.isReadyToSync = function () {
  */
 Loader.prototype.getTotalBlocks = function () {
   return __private.total;
-};
-
-/**
- * Calls helpers.sandbox.callMethod().
- * @param {Function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {Function} cb - Callback function.
- *
- * @implements module:helpers#callMethod
- */
-Loader.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
 };
 
 /**

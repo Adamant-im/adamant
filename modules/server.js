@@ -2,10 +2,9 @@
 
 var async = require('async');
 var path = require('path');
-var sandboxHelper = require('../helpers/sandbox.js');
 
 // Private fields
-var modules, self, __private = {}, shared = {};
+var modules, self, __private = {};
 
 __private.loaded = false;
 
@@ -26,16 +25,6 @@ function Server (cb, scope) {
 }
 
 // Public methods
-/**
- * Calls helpers.sandbox.callMethod().
- * @implements {sandboxHelper.callMethod}
- * @param {function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {function} cb - Callback function.
- */
-Server.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
-};
 
 // Events
 /**

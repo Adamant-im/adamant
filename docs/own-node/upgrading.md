@@ -2,6 +2,27 @@
 
 This page summarizes breaking changes, configuration migrations, and operational updates introduced in ADAMANT Node `v0.11.0`. The patch release `v0.11.1` is listed first.
 
+## Unreleased Changes
+
+These changes are on the `dev` branch and ship with the next node release.
+
+### Breaking HTTP API Changes: Client-Side Signing Only
+
+The node no longer accepts passphrases. Every transaction must be signed by the client.
+
+- **Removed routes.** These undocumented routes now answer like any unknown route: `PUT /api/signatures`, `GET /api/signatures/fee` (use `GET /api/blocks/getFees`), `PUT /api/multisignatures`, `POST /api/multisignatures/sign`, `GET /api/multisignatures/pending`, `GET /api/multisignatures/accounts`, `GET /api/transactions/multisignatures`, `GET /api/transactions/multisignatures/get`, `GET /api/accounts/getAllAccounts` (`DEBUG` builds only), and the DApp listings `GET /api/dapps`, `/api/dapps/get`, `/api/dapps/search` and `/api/dapps/categories`.
+- **Rejected request fields.** `POST /api/transactions`, `/api/transactions/process`, `/api/chats/process`, `/api/states/store`, `/api/accounts/delegates` and `/api/delegates` reject a request that contains `secret`, `secondSecret` or `multisigAccountPublicKey`, with `Transactions must be signed by the client; secret, secondSecret and multisigAccountPublicKey are not accepted`.
+- **Second-signature accounts.** They no longer send `secondSecret`. A transaction that carries a valid `signSignature` is accepted; one without it is still rejected.
+- **`POST /api/transactions`** now publishes every transaction type and answers every request. A request without a `transaction` object fails with `Missing transaction`; an unknown type fails with `Unknown transaction type <type>`.
+
+**Consensus impact:** none. Transaction types 1 and 4 to 7 stay valid with unchanged validation, serialization, fees, IDs and signatures. Multisignature signatures still propagate over `/peer/signatures`.
+
+### Unconfirmed State Fixes
+
+- Block application, the transaction pool fill, expiry and the sync-time undo/apply of unconfirmed transactions now run under one lock, so a queued transaction can no longer be applied in the middle of a block ([#313](https://github.com/Adamant-im/adamant/issues/313)).
+- Unconfirmed delegate registrations no longer write the confirmed `isDelegate`/`username` fields.
+- Expired unconfirmed transactions are undone before they leave the pool, and sync no longer undoes pooled transactions twice, so the `u_*` mirror in `mem_accounts` stays consistent until restart.
+
 ## v0.11.1 Patch Release
 
 `v0.11.1` fixes a `v0.11.0` regression in which the node made no outbound WebSocket peer connections. The startup logs repeated `No suitable peers found for WebSocket connections` with `connectedPeers: 0` ([#306](https://github.com/Adamant-im/adamant/issues/306)). The node still synchronized over HTTP and inbound WebSocket connections, but real-time block and transaction push over outbound WebSocket did not work.

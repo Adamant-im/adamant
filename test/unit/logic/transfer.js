@@ -5,6 +5,7 @@ const bignum = require('../../../helpers/bignum.js');
 const async = require('async');
 
 const expect = require('chai').expect;
+const { multisign } = require('../../common/utils.js');
 const _ = require('lodash');
 const transactionTypes = require('../../../helpers/transactionTypes');
 
@@ -273,7 +274,7 @@ describe('transfer', () => {
       vs.multimin = 1;
       delete trs.signature;
       trs.signature = transaction.sign(senderKeypair, trs);
-      trs.signatures = [transaction.multisign(validKeypair, trs)];
+      trs.signatures = [multisign(transaction, validKeypair, trs)];
       expect(transaction.ready(trs, vs)).to.be.true;
     });
     */

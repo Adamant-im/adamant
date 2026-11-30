@@ -13,14 +13,14 @@ var forgingSecret = require('../helpers/forgingSecret.js');
 var promptSecret = require('../helpers/promptSecret.js');
 var extend = require('extend');
 var OrderBy = require('../helpers/orderBy.js');
-var sandboxHelper = require('../helpers/sandbox.js');
 var schema = require('../schema/delegates.js');
+const { hasNodeSigningField, NODE_SIGNING_ERROR } = require('../helpers/clientSigning.js');
 var slots = require('../helpers/slots.js');
 var sql = require('../sql/delegates.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
 
 // Private fields
-var modules, library, self, __private = {}, shared = {};
+var modules, library, self, __private = {};
 
 __private.assetTypes = {};
 __private.loaded = false;
@@ -1288,17 +1288,6 @@ Delegates.prototype.validateBlockSlot = function (block, cb) {
   });
 };
 
-/**
- * Calls helpers.sandbox.callMethod().
- * @implements module:helpers#callMethod
- * @param {function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {function} cb - Callback function.
- */
-Delegates.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
-};
-
 // Events
 /**
  * Calls Delegate.bind() with scope.
@@ -1633,108 +1622,21 @@ Delegates.prototype.shared = {
     });
   },
   registerDelegate: function (req, cb) {
+    if (hasNodeSigningField(req.body)) {
+      return setImmediate(cb, NODE_SIGNING_ERROR);
+    }
+
     library.schema.validate(req.body, schema.registerDelegate, function (err) {
       if (err) {
         return setImmediate(cb, err[0].message);
       }
-      var keypair = { publicKey: req.body.senderPublicKey };
-      library.balancesSequence.add(function (cb) {
-        if (req.body.multisigAccountPublicKey && req.body.multisigAccountPublicKey !== keypair.publicKey.toString('hex')) {
-          modules.accounts.getAccount({ publicKey: req.body.multisigAccountPublicKey }, function (err, account) {
-            if (err) {
-              return setImmediate(cb, err);
-            }
 
-            if (!account || !account.publicKey) {
-              return setImmediate(cb, 'Multisignature account not found');
-            }
-
-            if (!account.multisignatures || !account.multisignatures) {
-              return setImmediate(cb, 'Account does not have multisignatures enabled');
-            }
-
-            if (account.multisignatures.indexOf(keypair.publicKey.toString('hex')) < 0) {
-              return setImmediate(cb, 'Account does not belong to multisignature group');
-            }
-
-            modules.accounts.getAccount({ publicKey: keypair.publicKey }, function (err, requester) {
-              if (err) {
-                return setImmediate(cb, err);
-              }
-
-              if (!requester || !requester.publicKey) {
-                return setImmediate(cb, 'Requester not found');
-              }
-
-              if (requester.secondSignature && !req.body.secondSecret) {
-                return setImmediate(cb, 'Missing requester second passphrase');
-              }
-
-              if (requester.publicKey === account.publicKey) {
-                return setImmediate(cb, 'Invalid requester public key');
-              }
-
-              var secondKeypair = null;
-
-              if (requester.secondSignature) {
-                var secondHash = library.ed.createPassPhraseHash(req.body.secondSecret);
-                secondKeypair = library.ed.makeKeypair(secondHash);
-              }
-
-              var transaction;
-
-              try {
-                transaction = library.logic.transaction.create({
-                  type: transactionTypes.DELEGATE,
-                  username: req.body.username,
-                  sender: account,
-                  keypair: keypair,
-                  secondKeypair: secondKeypair,
-                  requester: keypair
-                });
-              } catch (e) {
-                return setImmediate(cb, e.toString());
-              }
-              modules.transactions.receiveTransactions([transaction], true, cb);
-            });
-          });
-        } else {
-          modules.accounts.setAccountAndGet({ publicKey: keypair.publicKey.toString('hex') }, function (err, account) {
-            if (err) {
-              return setImmediate(cb, err);
-            }
-
-            if (!account || !account.publicKey) {
-              return setImmediate(cb, 'Account not found');
-            }
-
-            if (account.secondSignature && !req.body.secondSecret) {
-              return setImmediate(cb, 'Invalid second passphrase');
-            }
-
-            var secondKeypair = null;
-
-            if (account.secondSignature) {
-              var secondHash = library.ed.createPassPhraseHash(req.body.secondSecret);
-              secondKeypair = library.ed.makeKeypair(secondHash);
-            }
-
-            var transaction = req.body;
-
-            try {
-              transaction = library.logic.transaction.publish(transaction);
-            } catch (e) {
-              return setImmediate(cb, e.toString());
-            }
-            modules.transactions.receiveTransactions([transaction], true, cb);
-          });
-        }
-      }, function (err, transaction) {
+      modules.transactions.publishClientTransaction(req.body, function (err, transaction) {
         if (err) {
           return setImmediate(cb, err);
-        } else {
-          return setImmediate(cb, null, { transaction: transaction[0] });
         }
+
+        return setImmediate(cb, null, { transaction: transaction });
       });
     });
   }
