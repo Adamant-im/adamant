@@ -15,9 +15,10 @@ __private.unconfirmedLinks = {};
 // Names and links staged by block application (transactions with blockId).
 // Kept apart from pool reservations so staging or rewinding a block never
 // touches a pending submission. Like the single set this replaces, it holds
-// every registration applied since startup until its undoUnconfirmed: block
-// replay (loadBlocksOffset) does not run DApp.verify, so this set is the only
-// duplicate check there.
+// every registration applied since startup until its undoUnconfirmed.
+// This is node-local state, not a block validity rule: when a staged
+// registration fails here, Chain.applyBlock still applies the block, as
+// earlier versions do (see the unconfirmed phase there).
 __private.blockNames = {};
 __private.blockLinks = {};
 __private.unconfirmedAscii = {};
@@ -303,8 +304,8 @@ DApp.prototype.undo = function (trs, block, sender, cb) {
 DApp.prototype.applyUnconfirmed = function (trs, sender, cb) {
   var reserved = __private.reservationsFor(trs);
 
-  // Consensus rule for staged transactions: a block that registers the same
-  // name or link twice is rejected here, exactly as before the split.
+  // Same check and messages as before the split. For a staged transaction a
+  // failure here does not reject the block (see Chain.applyBlock).
   if (reserved.names[trs.asset.dapp.name]) {
     return setImmediate(cb, 'Application name already exists');
   }

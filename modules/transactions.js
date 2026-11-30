@@ -9,6 +9,7 @@ var OrderBy = require('../helpers/orderBy.js');
 const accounts = require('../helpers/accounts');
 var schema = require('../schema/transactions.js');
 var sql = require('../sql/transactions.js');
+var loaderSql = require('../sql/loader.js');
 var TransactionPool = require('../logic/transactionPool.js');
 var transactionTypes = require('../helpers/transactionTypes.js');
 const { preparePaging } = require('../helpers/pagination.js');
@@ -870,6 +871,29 @@ Transactions.prototype.undoUnconfirmed = function (transaction, cb) {
       return setImmediate(cb, new UnconfirmedWriteError('Sender account is missing during undo'));
     }
     library.logic.transaction.undoUnconfirmed(transaction, sender, cb);
+  });
+};
+
+/**
+ * Resets the whole unconfirmed (u_*) mirror to the confirmed state, including
+ * the unconfirmed vote and multisignature relation tables. Only correct while
+ * no pooled transaction is applied, e.g. inside block application after the
+ * pool was rewound. Runs in one database transaction.
+ * @param {function} cb - Callback function.
+ */
+Transactions.prototype.resetUnconfirmedState = function (cb) {
+  library.db.tx(function (t) {
+    return t.none(loaderSql.updateMemAccounts).then(function () {
+      return loaderSql.resetUnconfirmedRelations.reduce(function (previous, statement) {
+        return previous.then(function () {
+          return t.none(statement);
+        });
+      }, Promise.resolve());
+    });
+  }).then(function () {
+    return setImmediate(cb);
+  }).catch(function (err) {
+    return setImmediate(cb, err);
   });
 };
 

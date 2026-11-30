@@ -104,31 +104,74 @@ describe('blocks/chain applyBlock serialization', () => {
     });
   });
 
-  it('should rewind staged transactions and preserve the application error', (done) => {
+  // Consensus: nodes before this change unwind the staged transactions after
+  // a failed unconfirmed apply and still apply and save the block (their unwind
+  // callback dropped the error). Rejecting the block would fork this node off.
+  it('should still apply the block after a failed unconfirmed apply, then reset the mirror', (done) => {
     const first = { id: 'a' };
     const second = { id: 'b' };
     bound.transactions.undoUnconfirmedList = (cb) => {
       events.push('undoUnconfirmedList');
-      setImmediate(cb, null, ['rewound', 'already-undone'], ['rewound']);
+      setImmediate(cb, null, ['pooled']);
     };
     bound.transactions.applyUnconfirmedIds = (ids, cb) => {
       events.push('restored:' + ids.join(','));
       setImmediate(cb);
     };
     bound.accounts.setAccountAndGet = (filter, cb) => setImmediate(cb, null, {});
+    bound.accounts.getAccount = (filter, cb) => setImmediate(cb, null, {});
     bound.transactions.applyUnconfirmed = (transaction, sender, cb) => {
       events.push('apply:' + transaction.id);
-      setImmediate(cb, transaction === second ? 'Staging failed' : null);
+      setImmediate(cb, transaction === second ? 'Application name already exists' : null);
     };
     bound.transactions.undoUnconfirmed = (transaction, cb) => {
       events.push('undo:' + transaction.id);
       setImmediate(cb);
     };
+    bound.transactions.apply = (transaction, block, sender, cb) => {
+      events.push('confirm:' + transaction.id);
+      setImmediate(cb);
+    };
+    bound.transactions.removeUnconfirmedTransaction = noop;
+    bound.transactions.resetUnconfirmedState = (cb) => {
+      events.push('resetUnconfirmedState');
+      setImmediate(cb);
+    };
 
     chain.applyBlock({ id: '3', height: 4, transactions: [first, second] }, false, (err) => {
-      expect(err).to.equal('Staging failed');
-      expect(events).to.deep.equal(['undoUnconfirmedList', 'apply:a', 'apply:b', 'undo:a', 'restored:rewound']);
+      expect(err).to.not.exist;
+      expect(events).to.deep.equal([
+        'undoUnconfirmedList',
+        'apply:a',
+        'apply:b',
+        'undo:a',
+        'confirm:a',
+        'confirm:b',
+        'resetUnconfirmedState',
+        'tick',
+        'restored:pooled'
+      ]);
       expect(active).to.equal(false);
+      done();
+    }, false);
+  });
+
+  it('should not confirm the block after a failed unconfirmed write', (done) => {
+    const failure = new UnconfirmedWriteError('write failed');
+    let recovered = null;
+    bound.accounts.setAccountAndGet = (filter, cb) => setImmediate(cb, null, {});
+    bound.transactions.applyUnconfirmed = (transaction, sender, cb) => setImmediate(cb, failure);
+    bound.transactions.apply = () => {
+      throw new Error('confirmed apply must not run');
+    };
+    bound.transactions.recoverUnconfirmedState = (err) => {
+      recovered = err;
+    };
+
+    chain.applyBlock({ id: '5', height: 6, transactions: [{ id: 'x' }] }, false, (err) => {
+      expect(err).to.equal(failure);
+      expect(recovered).to.equal(failure);
+      expect(events).to.deep.equal(['undoUnconfirmedList']);
       done();
     }, false);
   });

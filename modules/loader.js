@@ -655,7 +655,17 @@ __private.loadBlockChain = function () {
     function updateMemAccounts (t) {
       var results = [];
 
+      // The pool is empty at startup, so the whole u_* mirror, including the
+      // unconfirmed vote and multisignature relation tables, must equal the
+      // confirmed state. This is also the recovery path after a failed
+      // unconfirmed write (Transactions.recoverUnconfirmedState).
       return t.none(sql.updateMemAccounts).then(function () {
+        return sql.resetUnconfirmedRelations.reduce(function (previous, statement) {
+          return previous.then(function () {
+            return t.none(statement);
+          });
+        }, Promise.resolve());
+      }).then(function () {
         return t.query(sql.getOrphanedMemAccounts);
       }).then(function (orphanedMemAccounts) {
         results[1] = orphanedMemAccounts;

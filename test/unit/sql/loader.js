@@ -24,4 +24,26 @@ describe('Loader account recovery SQL', () => {
       expect(rows).to.deep.equal([{ u_username: null }, { u_username: 'confirmed' }]);
     });
   });
+
+  it('resets the unconfirmed vote and multisignature relation tables to the confirmed ones', async () => {
+    await db.tx(async (t) => {
+      for (const table of ['mem_accounts2delegates', 'mem_accounts2u_delegates', 'mem_accounts2multisignatures', 'mem_accounts2u_multisignatures']) {
+        await t.none(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS) ON COMMIT DROP`);
+      }
+      // Confirmed: U1 votes for d1. Unconfirmed: a stale pending vote for d2
+      // and a missing d1; a stale pending multisignature member for U2.
+      await t.none(`INSERT INTO mem_accounts2delegates ("accountId", "dependentId") VALUES ('U1', 'd1')`);
+      await t.none(`INSERT INTO mem_accounts2u_delegates ("accountId", "dependentId") VALUES ('U1', 'd2')`);
+      await t.none(`INSERT INTO mem_accounts2u_multisignatures ("accountId", "dependentId") VALUES ('U2', 'm1')`);
+
+      for (const statement of sql.resetUnconfirmedRelations) {
+        await t.none(statement);
+      }
+
+      expect(await t.any('SELECT "accountId", "dependentId" FROM mem_accounts2u_delegates')).to.deep.equal([
+        { accountId: 'U1', dependentId: 'd1' }
+      ]);
+      expect(await t.any('SELECT "accountId", "dependentId" FROM mem_accounts2u_multisignatures')).to.deep.equal([]);
+    });
+  });
 });

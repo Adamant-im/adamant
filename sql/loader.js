@@ -18,6 +18,16 @@ var LoaderSql = {
       ("isDelegate", "secondSignature", "username", "balance", "delegates",
       "multisignatures", "multimin", "multilifetime");`,
 
+  // Unconfirmed votes and multisignature members live in relation tables that
+  // updateMemAccounts does not touch. Run both whenever the pool is empty or
+  // fully rewound to make the whole u_* mirror equal the confirmed state.
+  resetUnconfirmedRelations: [
+    'DELETE FROM "mem_accounts2u_delegates";',
+    'INSERT INTO "mem_accounts2u_delegates" ("accountId", "dependentId") SELECT "accountId", "dependentId" FROM "mem_accounts2delegates";',
+    'DELETE FROM "mem_accounts2u_multisignatures";',
+    'INSERT INTO "mem_accounts2u_multisignatures" ("accountId", "dependentId") SELECT "accountId", "dependentId" FROM "mem_accounts2multisignatures";'
+  ],
+
   getOrphanedMemAccounts: 'SELECT a."blockId", b."id" FROM mem_accounts a LEFT OUTER JOIN blocks b ON b."id" = a."blockId" WHERE a."blockId" IS NOT NULL AND a."blockId" != \'0\' AND b."id" IS NULL',
 
   getDelegates: 'SELECT ENCODE("publicKey", \'hex\') FROM mem_accounts WHERE "isDelegate" = 1',

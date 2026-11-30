@@ -388,20 +388,20 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
 
   // List of unconfirmed transactions ids.
   var unconfirmedTransactionIds;
-  let rewoundTransactionIds;
+  // Set when a transaction of this block failed its unconfirmed apply.
+  let unconfirmedStageFailed = false;
 
   async.series({
     // Rewind any unconfirmed transactions before applying block.
     // TODO: It should be possible to remove this call if we can guarantee that only this function is processing transactions atomically. Then speed should be improved further.
     // TODO: Other possibility, when we rebuild from block chain this action should be moved out of the rebuild function.
     undoUnconfirmedList: function (seriesCb) {
-      modules.transactions.undoUnconfirmedList(function (err, ids, rewoundIds) {
+      modules.transactions.undoUnconfirmedList(function (err, ids) {
         if (err) {
           library.logger.error('transactions', 'Failed to undo unconfirmed list', err);
           return setImmediate(seriesCb, err);
         }
         unconfirmedTransactionIds = ids;
-        rewoundTransactionIds = rewoundIds;
         return setImmediate(seriesCb);
       });
     },
@@ -433,7 +433,21 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
           return setImmediate(seriesCb, applyErr);
         }
 
-        // Restore the previous mirror before reporting the original failure.
+        // Consensus rule: a failed unconfirmed apply does not reject the
+        // block. Earlier versions unwind the staged transactions and then still
+        // apply and save the block (their unwind callback drops the original
+        // error); only a failed confirmed apply stops them. Rejecting here
+        // would fork this node off on blocks the rest of the network accepts,
+        // for example two registrations of one DApp name or two type-1
+        // transactions from one sender. Unwind, continue, and rebuild the u_*
+        // mirror from the confirmed state once the block is applied.
+        unconfirmedStageFailed = true;
+        library.logger.warn('blocks', 'Unconfirmed apply failed for a transaction in the block; applying the block confirmed and resetting the unconfirmed state', {
+          id: block.id,
+          height: block.height,
+          error: applyErr
+        });
+
         async.eachSeries(appliedTransactions.reverse(), (transaction, next) => {
           modules.transactions.undoUnconfirmed(transaction, next);
         }, function (undoErr) {
@@ -443,9 +457,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
             return setImmediate(seriesCb, recoveryError);
           }
 
-          return modules.transactions.applyUnconfirmedIds(rewoundTransactionIds, function (restoreErr) {
-            return setImmediate(seriesCb, restoreErr || applyErr);
-          });
+          return setImmediate(seriesCb);
         });
       });
     },
@@ -477,6 +489,25 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
         });
       }, function (err) {
         return setImmediate(seriesCb, err);
+      });
+    },
+    // After a failed unconfirmed apply the block's unconfirmed effects are
+    // missing. The pool is fully rewound at this point, so the whole u_*
+    // mirror must equal the confirmed state: reset it before the pool is
+    // re-applied.
+    resetUnconfirmedState: function (seriesCb) {
+      if (!unconfirmedStageFailed) {
+        return setImmediate(seriesCb);
+      }
+
+      modules.transactions.resetUnconfirmedState(function (err) {
+        if (err) {
+          const recoveryError = new UnconfirmedWriteError(err);
+          modules.transactions.recoverUnconfirmedState(recoveryError);
+          return setImmediate(seriesCb, recoveryError);
+        }
+
+        return setImmediate(seriesCb);
       });
     },
     // Optionally save the block to the database.
@@ -555,7 +586,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
 
       // Nullify large objects.
       // Prevents memory leak during synchronization.
-      appliedTransactions = unconfirmedTransactionIds = rewoundTransactionIds = block = null;
+      appliedTransactions = unconfirmedTransactionIds = block = null;
 
       // Finish here if snapshotting.
       // FIXME: Not the best place to do that

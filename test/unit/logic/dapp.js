@@ -34,6 +34,9 @@ describe('DApp unconfirmed reservations', () => {
     }
   });
 
+  // These check the unconfirmed reservation only. Block validity does not
+  // depend on it: Chain.applyBlock applies the block even when the second
+  // staged registration fails here, as earlier versions do.
   it('rejects a second registration of the same name in one block', async () => {
     const first = registration('same-name-in-block', 'https://example.com/first.zip', '200');
     const second = registration('same-name-in-block', 'https://example.com/second.zip', '200');
@@ -61,8 +64,8 @@ describe('DApp unconfirmed reservations', () => {
   });
 
   it('keeps a staged registration reserved for later blocks until it is undone', async () => {
-    // Block replay does not run DApp.verify, so this set is what rejects a
-    // name that an earlier applied block already registered.
+    // Like the single set before the split, a staged name stays reserved
+    // until its transaction is undone.
     const earlier = registration('across-blocks', 'https://example.com/a.zip', '300');
     const later = registration('across-blocks', 'https://example.com/b.zip', '301');
 
