@@ -57,7 +57,8 @@ function Transactions (cb, scope) {
       scope.config.transactions.maxTxsPerQueue,
       scope.logic.transaction,
       scope.bus,
-      scope.logger
+      scope.logger,
+      scope.balancesSequence
   );
 
   __private.assetTypes[transactionTypes.SEND] = library.logic.transaction.attachAssetType(
@@ -727,6 +728,19 @@ Transactions.prototype.getMergedTransactionList = function (reverse, limit) {
  */
 Transactions.prototype.removeUnconfirmedTransaction = function (id) {
   return __private.transactionPool.removeUnconfirmedTransaction(id);
+};
+
+/**
+ * Removes a transaction from the pool, undoing its unconfirmed effects first if
+ * they are applied. Runs in balancesSequence, like every other pool mutation.
+ * @implements {transactionPool.dropUnconfirmedTransaction}
+ * @param {transaction} transaction
+ * @param {function} cb - Callback function.
+ */
+Transactions.prototype.dropUnconfirmedTransaction = function (transaction, cb) {
+  library.balancesSequence.add(function (sequenceCb) {
+    __private.transactionPool.dropUnconfirmedTransaction(transaction, sequenceCb);
+  }, cb);
 };
 
 /**

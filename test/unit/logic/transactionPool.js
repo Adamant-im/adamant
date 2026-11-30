@@ -325,4 +325,186 @@ describe('TransactionPool', () => {
       );
     });
   });
+
+  // The pool's unconfirmed entries carry u_* effects in mem_accounts. These tests
+  // model that state as a per-sender u_balance ledger and check that undo/apply
+  // never run twice for one transaction, and that leaving the pool undoes it.
+  describe('unconfirmed state bookkeeping', () => {
+    const SENDER = 'sender-public-key';
+    let ledger;
+    let calls;
+
+    const tx = (id, amount, receivedAt) => ({
+      id,
+      senderPublicKey: SENDER,
+      amount,
+      receivedAt: receivedAt || new Date()
+    });
+
+    beforeEach(() => {
+      ledger = 1000;
+      calls = { apply: 0, undo: 0 };
+
+      // The outer beforeEach already built a pool and registered its jobs.
+      removeQueuedJobs();
+
+      transactionPool = new TransactionPool(
+          1000,
+          10,
+          1000,
+          {
+            process: (transaction, sender, requester, cb) => setImmediate(cb),
+            objectNormalize: (transaction) => transaction,
+            verify: (transaction, sender, cb) => setImmediate(cb)
+          },
+          { message: () => {} },
+          { info: () => {}, error: () => {}, debug: () => {}, log: () => {} }
+      );
+      transactionPool.bind(
+          { setAccountAndGet: (data, cb) => setImmediate(cb, null, { publicKey: SENDER }) },
+          {
+            applyUnconfirmed: (transaction, sender, cb) => {
+              calls.apply++;
+              ledger -= transaction.amount;
+              setImmediate(cb);
+            },
+            undoUnconfirmed: (transaction, cb) => {
+              calls.undo++;
+              ledger += transaction.amount;
+              setImmediate(cb);
+            }
+          },
+          { syncing: () => false }
+      );
+      // jobsQueue.register runs each job once right away. Stop the timers and let
+      // that first (empty) expiry/bundle pass finish so it cannot race a test.
+      removeQueuedJobs();
+      return new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    function fill (transactions, cb) {
+      transactions.forEach((t) => transactionPool.addQueuedTransaction(t));
+      transactionPool.fillPool(cb);
+    }
+
+    it('should apply a pooled transaction only once', (done) => {
+      fill([tx('a', 10)], () => {
+        expect(ledger).to.equal(990);
+        expect(transactionPool.isUnconfirmedApplied('a')).to.equal(true);
+
+        transactionPool.applyUnconfirmedList(() => {
+          expect(calls.apply).to.equal(1);
+          expect(ledger).to.equal(990);
+          done();
+        });
+      });
+    });
+
+    it('should undo a pooled transaction only once when the list is undone twice', (done) => {
+      fill([tx('a', 10)], () => {
+        transactionPool.undoUnconfirmedList((err, firstIds) => {
+          expect(err).to.not.exist;
+          transactionPool.undoUnconfirmedList((err, secondIds) => {
+            expect(err).to.not.exist;
+            expect(calls.undo).to.equal(1);
+            expect(ledger).to.equal(1000);
+            // Both calls report every pooled id so the caller re-applies them.
+            expect(firstIds).to.eql(['a']);
+            expect(secondIds).to.eql(['a']);
+            done();
+          });
+        });
+      });
+    });
+
+    it('should keep u_balance consistent across a sync that applies a block', (done) => {
+      // Sync undoes the pool, every applied block undoes it again and re-applies
+      // the ids, and sync re-applies the list at the end.
+      fill([tx('a', 10), tx('b', 20)], () => {
+        expect(ledger).to.equal(970);
+        transactionPool.undoUnconfirmedList(() => { // loader: before sync
+          transactionPool.undoUnconfirmedList((err, ids) => { // applyBlock
+            expect(ledger).to.equal(1000);
+            transactionPool.applyUnconfirmedIds(ids, () => { // applyBlock
+              expect(ledger).to.equal(970);
+              transactionPool.applyUnconfirmedList(() => { // loader: after sync
+                expect(ledger).to.equal(970);
+                expect(calls).to.eql({ apply: 4, undo: 2 });
+                done();
+              });
+            });
+          });
+        });
+      });
+    });
+
+    it('should undo an applied unconfirmed transaction when it expires', (done) => {
+      const old = new Date(Date.now() - 24 * 3600 * 1000);
+
+      fill([tx('a', 10, old)], () => {
+        expect(ledger).to.equal(990);
+        transactionPool.expireTransactions((err, ids) => {
+          expect(err).to.not.exist;
+          expect(ids).to.include('a');
+          expect(transactionPool.getUnconfirmedTransaction('a')).to.equal(undefined);
+          expect(transactionPool.isUnconfirmedApplied('a')).to.equal(false);
+          expect(ledger).to.equal(1000);
+          done();
+        });
+      });
+    });
+
+    it('should not undo an expired transaction that was never applied', (done) => {
+      const old = new Date(Date.now() - 24 * 3600 * 1000);
+      const queued = tx('q', 10);
+
+      transactionPool.addQueuedTransaction(queued);
+      queued.receivedAt = old;
+
+      transactionPool.expireTransactions((err, ids) => {
+        expect(err).to.not.exist;
+        expect(ids).to.include('q');
+        expect(transactionPool.transactionInPool('q')).to.equal(false);
+        expect(calls.undo).to.equal(0);
+        expect(ledger).to.equal(1000);
+        done();
+      });
+    });
+
+    it('should not undo an expired unconfirmed transaction that sync left undone', (done) => {
+      const old = new Date(Date.now() - 24 * 3600 * 1000);
+
+      fill([tx('a', 10, old)], () => {
+        transactionPool.undoUnconfirmedList(() => {
+          transactionPool.expireTransactions(() => {
+            expect(calls.undo).to.equal(1);
+            expect(ledger).to.equal(1000);
+            done();
+          });
+        });
+      });
+    });
+
+    describe('dropUnconfirmedTransaction()', () => {
+      it('should undo and remove an applied transaction', (done) => {
+        fill([tx('a', 10)], () => {
+          transactionPool.dropUnconfirmedTransaction({ id: 'a' }, (err) => {
+            expect(err).to.not.exist;
+            expect(transactionPool.transactionInPool('a')).to.equal(false);
+            expect(ledger).to.equal(1000);
+            done();
+          });
+        });
+      });
+
+      it('should not undo a transaction that is not in the pool', (done) => {
+        transactionPool.dropUnconfirmedTransaction(tx('x', 10), (err) => {
+          expect(err).to.not.exist;
+          expect(calls.undo).to.equal(0);
+          expect(ledger).to.equal(1000);
+          done();
+        });
+      });
+    });
+  });
 });

@@ -101,7 +101,7 @@ describe('blocks verify - processBlock shouldStop gate', function () {
 });
 
 // The fork-2 branch in checkTransaction() writes to the volatile unconfirmed
-// pool (undoUnconfirmed) before the apply gate. When the run is aborted that
+// pool (dropUnconfirmedTransaction) before the apply gate. When the run is aborted that
 // pre-apply write must be skipped too, so the abort boundary is explicit for
 // every pre-apply state mutation.
 describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () {
@@ -128,7 +128,7 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
     };
     transactions = {
       undoUnconfirmed: sinon.stub().callsArgWith(1, null),
-      removeUnconfirmedTransaction: sinon.spy()
+      dropUnconfirmedTransaction: sinon.stub().callsArgWith(1, null)
     };
     delegates = {
       validateBlockSlot: sinon.stub().callsArgWith(1, null),
@@ -151,7 +151,7 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
       expect(err).to.equal('Transaction is already confirmed');
       expect(delegates.fork.calledWith(block, 2)).to.equal(true);
       expect(transactions.undoUnconfirmed.called).to.equal(false);
-      expect(transactions.removeUnconfirmedTransaction.called).to.equal(false);
+      expect(transactions.dropUnconfirmedTransaction.called).to.equal(false);
       expect(applyBlock.called).to.equal(false);
       done();
     }, true, () => true);
@@ -160,8 +160,11 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
   it('performs the unconfirmed undo write when the run is not aborted', function (done) {
     verify.processBlock(block, false, function (err) {
       expect(err).to.equal('Transaction is already confirmed');
-      expect(transactions.undoUnconfirmed.calledOnce).to.equal(true);
-      expect(transactions.removeUnconfirmedTransaction.calledOnce).to.equal(true);
+      // The pool decides whether the transaction was applied; verify never undoes
+      // the block's copy directly.
+      expect(transactions.undoUnconfirmed.called).to.equal(false);
+      expect(transactions.dropUnconfirmedTransaction.calledOnce).to.equal(true);
+      expect(transactions.dropUnconfirmedTransaction.firstCall.args[0].id).to.equal('t1');
       expect(applyBlock.called).to.equal(false);
       done();
     }, true, () => false);

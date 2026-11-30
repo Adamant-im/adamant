@@ -73,10 +73,13 @@ __private.checkTransaction = function (block, transaction, cb, shouldStop) {
             return setImmediate(waterCb, err);
           }
 
-          // Undo the offending transaction.
+          // Drop the offending transaction from the pool. Its unconfirmed effects
+          // are undone only if this node applied it: the block's copy is usually
+          // not in the pool at all (the pool rejects confirmed transactions), and
+          // undoing it unconditionally credited u_balance and cleared u_* fields
+          // that this node had never set.
           // DATABASE: write
-          modules.transactions.undoUnconfirmed(transaction, function (err2) {
-            modules.transactions.removeUnconfirmedTransaction(transaction.id);
+          modules.transactions.dropUnconfirmedTransaction(transaction, function (err2) {
             return setImmediate(waterCb, err2 || err);
           });
         } else {
