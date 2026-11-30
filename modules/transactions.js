@@ -733,9 +733,15 @@ Transactions.prototype.removeUnconfirmedTransaction = function (id) {
  * @implements {transactionPool.dropUnconfirmedTransaction}
  * @param {transaction} transaction
  * @param {function} cb - Callback function.
+ * @param {function} [shouldStop] - Checked again once the lock is held: a sync
+ *   run aborted while this write waited must not mutate the pool afterwards.
  */
-Transactions.prototype.dropUnconfirmedTransaction = function (transaction, cb) {
+Transactions.prototype.dropUnconfirmedTransaction = function (transaction, cb, shouldStop) {
   library.balancesSequence.add(function (sequenceCb) {
+    if (shouldStop && shouldStop()) {
+      return setImmediate(sequenceCb);
+    }
+
     __private.transactionPool.dropUnconfirmedTransaction(transaction, sequenceCb);
   }, cb);
 };

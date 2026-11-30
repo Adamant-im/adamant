@@ -37,8 +37,9 @@ var middleware = {
    */
   errorLogger: function (logger, err, req, res, next) {
     if (!err) { return next(); }
-    logger.error('http', 'API error ' + req.url, err.message);
-    res.status(500).send({ success: false, error: 'API error: ' + err.message });
+    var message = safeErrorMessage(err);
+    logger.error('http', 'API error ' + req.url, message);
+    res.status(500).send({ success: false, error: 'API error: ' + message });
   },
 
   /**
@@ -194,6 +195,22 @@ function respond (res, err, response) {
 }
 
 /**
+ * Message of an API error that is safe to log and return. Request-body parser
+ * errors (body-parser sets a string `type` such as `entity.parse.failed`)
+ * can quote part of the raw body, which may hold a passphrase, so only their
+ * type is reported. The raw body (`err.body`) is never used.
+ * @param {Error} err
+ * @return {string}
+ */
+function safeErrorMessage (err) {
+  if (typeof err.type === 'string' && err.status >= 400 && err.status < 500) {
+    return 'Invalid request body (' + err.type + ')';
+  }
+
+  return err.message;
+}
+
+/**
  * Register router in express app using default middleware.
  * @param {string} route
  * @param {object} app
@@ -208,6 +225,7 @@ function registerEndpoint (route, app, router, isLoaded) {
 
 module.exports = {
   middleware: middleware,
+  safeErrorMessage: safeErrorMessage,
   registerEndpoint: registerEndpoint,
   respond: respond
 };

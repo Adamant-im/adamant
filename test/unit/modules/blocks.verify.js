@@ -165,6 +165,10 @@ describe('blocks verify - checkTransaction fork-2 shouldStop gate', function () 
       expect(transactions.undoUnconfirmed.called).to.equal(false);
       expect(transactions.dropUnconfirmedTransaction.calledOnce).to.equal(true);
       expect(transactions.dropUnconfirmedTransaction.firstCall.args[0].id).to.equal('t1');
+      // The sync stop predicate is passed on so the write is skipped if the run
+      // is aborted while it waits for balancesSequence.
+      expect(transactions.dropUnconfirmedTransaction.firstCall.args[2]).to.be.a('function');
+      expect(transactions.dropUnconfirmedTransaction.firstCall.args[2]()).to.equal(false);
       expect(applyBlock.called).to.equal(false);
       done();
     }, true, () => false);

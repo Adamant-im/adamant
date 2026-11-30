@@ -311,6 +311,10 @@ Multisignature.prototype.applyUnconfirmed = function (trs, sender, cb) {
     return setImmediate(cb, 'Signature on this account is pending confirmation');
   }
 
+  // Claim the pending slot before the write so a concurrent caller cannot
+  // pass the check above, and release it if the write fails. Report the
+  // error: the outer Transaction.applyUnconfirmed then rolls back the
+  // u_balance debit, and the pool does not mark the transaction applied.
   __private.unconfirmedSignatures[sender.address] = true;
 
   this.scope.account.merge(sender.address, {
@@ -318,7 +322,11 @@ Multisignature.prototype.applyUnconfirmed = function (trs, sender, cb) {
     u_multimin: trs.asset.multisignature.min,
     u_multilifetime: trs.asset.multisignature.lifetime
   }, function (err) {
-    return setImmediate(cb);
+    if (err) {
+      __private.unconfirmedSignatures[sender.address] = false;
+    }
+
+    return setImmediate(cb, err);
   });
 };
 

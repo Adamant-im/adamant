@@ -81,7 +81,7 @@ __private.checkTransaction = function (block, transaction, cb, shouldStop) {
           // DATABASE: write
           modules.transactions.dropUnconfirmedTransaction(transaction, function (err2) {
             return setImmediate(waterCb, err2 || err);
-          });
+          }, shouldStop);
         } else {
           return setImmediate(waterCb);
         }

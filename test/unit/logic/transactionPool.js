@@ -485,6 +485,89 @@ describe('TransactionPool', () => {
       });
     });
 
+    describe('pending delegate registrations', () => {
+      // u_isDelegate as the stubbed modules see it.
+      let uIsDelegate;
+
+      beforeEach(() => {
+        uIsDelegate = 0;
+        transactionPool.bind(
+            { setAccountAndGet: (data, cb) => setImmediate(cb, null, { publicKey: SENDER, u_isDelegate: uIsDelegate }) },
+            {
+              applyUnconfirmed: (transaction, sender, cb) => {
+                calls.apply++;
+                uIsDelegate = 1;
+                setImmediate(cb);
+              },
+              undoUnconfirmed: (transaction, cb) => {
+                calls.undo++;
+                uIsDelegate = 0;
+                setImmediate(cb);
+              }
+            },
+            { syncing: () => false }
+        );
+      });
+
+      const registration = (id, receivedAt) => Object.assign(tx(id, 0, receivedAt), { type: 2 });
+
+      it('should apply only one registration per sender', (done) => {
+        fill([registration('d1'), registration('d2')], () => {
+          expect(calls.apply).to.equal(1);
+          expect(transactionPool.getUnconfirmedTransactionList().map((t) => t.id)).to.have.lengthOf(1);
+          done();
+        });
+      });
+
+      it('should leave no stale u_isDelegate when the only registration expires', (done) => {
+        const old = new Date(Date.now() - 24 * 3600 * 1000);
+
+        fill([registration('d1', old), registration('d2', old)], () => {
+          transactionPool.expireTransactions(() => {
+            expect(transactionPool.countUnconfirmed()).to.equal(0);
+            expect(uIsDelegate).to.equal(0);
+            done();
+          });
+        });
+      });
+    });
+
+    describe('undo failures', () => {
+      it('should keep an applied transaction whose undo fails on drop', (done) => {
+        fill([tx('a', 10)], () => {
+          transactionPool.bind(
+              { setAccountAndGet: (data, cb) => setImmediate(cb, null, { publicKey: SENDER }) },
+              { undoUnconfirmed: (transaction, cb) => setImmediate(cb, 'db down') },
+              { syncing: () => false }
+          );
+
+          transactionPool.dropUnconfirmedTransaction({ id: 'a' }, (err) => {
+            expect(err).to.equal('db down');
+            expect(transactionPool.getUnconfirmedTransaction('a')).to.exist;
+            expect(transactionPool.isUnconfirmedApplied('a')).to.equal(true);
+            done();
+          });
+        });
+      });
+
+      it('should stop and report when undoing the list fails', (done) => {
+        fill([tx('a', 10), tx('b', 20)], () => {
+          transactionPool.bind(
+              { setAccountAndGet: (data, cb) => setImmediate(cb, null, { publicKey: SENDER }) },
+              { undoUnconfirmed: (transaction, cb) => setImmediate(cb, 'db down') },
+              { syncing: () => false }
+          );
+
+          transactionPool.undoUnconfirmedList((err) => {
+            expect(err).to.equal('db down');
+            expect(transactionPool.isUnconfirmedApplied('a')).to.equal(true);
+            expect(transactionPool.isUnconfirmedApplied('b')).to.equal(true);
+            done();
+          });
+        });
+      });
+    });
+
     describe('dropUnconfirmedTransaction()', () => {
       it('should undo and remove an applied transaction', (done) => {
         fill([tx('a', 10)], () => {
@@ -505,6 +588,56 @@ describe('TransactionPool', () => {
           done();
         });
       });
+    });
+  });
+
+  // The scheduled bundle and expiry jobs mutate the pool, so they take the
+  // same balancesSequence lock as block application (Chain.applyBlock).
+  describe('scheduled jobs', () => {
+    const Sequence = require('../../../helpers/sequence.js');
+
+    it('should run the bundle and expiry jobs only after balancesSequence is free', async () => {
+      removeQueuedJobs();
+
+      const balancesSequence = new Sequence({});
+      const events = [];
+      let release;
+
+      // Stands for a block being applied.
+      balancesSequence.add((cb) => {
+        events.push('block:start');
+        release = () => {
+          events.push('block:end');
+          cb();
+        };
+      });
+
+      const pool = new TransactionPool(
+          1000,
+          10,
+          1000,
+          {},
+          { message: () => {} },
+          { info: () => {}, error: () => {}, debug: () => {}, log: () => {} },
+          balancesSequence
+      );
+      // jobsQueue.register ran both jobs once; they are waiting for the lock.
+      pool.processBundled = (cb) => {
+        events.push('bundle');
+        setImmediate(cb);
+      };
+      pool.expireTransactions = (cb) => {
+        events.push('expiry');
+        setImmediate(cb, null, []);
+      };
+      removeQueuedJobs();
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events).to.eql(['block:start']);
+
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events).to.eql(['block:start', 'block:end', 'bundle', 'expiry']);
     });
   });
 });

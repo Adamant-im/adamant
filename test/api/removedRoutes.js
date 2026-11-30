@@ -41,15 +41,47 @@ var removedRoutes = [
   { method: 'get', path: '/api/accounts/getAllAccounts' }
 ];
 
+// "Unknown route" has two shapes in this node: a path under no mounted API
+// router gets the plain Express 404, and an unknown path under a mounted router
+// (for example /api/accounts/*) gets that router's JSON "API endpoint not
+// found" response, which has always used status 500. Each removed route must
+// answer exactly like an unknown sibling under the same prefix.
+function siblingUnknownRoute (path) {
+  var mounted = ['/api/accounts/', '/api/transactions/'];
+
+  for (var i = 0; i < mounted.length; i++) {
+    if (path.indexOf(mounted[i]) === 0) {
+      return mounted[i] + 'not-a-route';
+    }
+  }
+
+  return '/api/not-a-route';
+}
+
 describe('Removed legacy HTTP routes', function () {
-  var unknownResponse;
+  var baselines = {};
 
   before(async function () {
-    unknownResponse = await request('get', '/api/not-a-route');
+    baselines['/api/not-a-route'] = await request('get', '/api/not-a-route');
+    baselines['/api/accounts/not-a-route'] = await request('get', '/api/accounts/not-a-route');
+    baselines['/api/transactions/not-a-route'] = await request('get', '/api/transactions/not-a-route');
+  });
+
+  it('should use the expected unknown-route responses as baselines', function () {
+    node.expect(baselines['/api/not-a-route'].status).to.equal(404);
+
+    ['/api/accounts/not-a-route', '/api/transactions/not-a-route'].forEach(function (path) {
+      node.expect(baselines[path].status).to.equal(500);
+      node.expect(baselines[path].body).to.deep.equal({
+        success: false,
+        error: 'API endpoint not found'
+      });
+    });
   });
 
   removedRoutes.forEach(function (route) {
     it('should treat ' + route.method.toUpperCase() + ' ' + route.path + ' as an unknown route', async function () {
+      var baseline = baselines[siblingUnknownRoute(route.path)];
       var response = await request(route.method, route.path, {
         id: '1',
         secret: 'must-not-be-used',
@@ -57,8 +89,10 @@ describe('Removed legacy HTTP routes', function () {
         master: 'must-not-be-used'
       });
 
-      node.expect(response.status).to.equal(unknownResponse.status);
-      node.expect(response.body).to.deep.equal(unknownResponse.body);
+      node.expect(response.status).to.equal(baseline.status);
+      node.expect(response.type).to.equal(baseline.type);
+      node.expect(response.body).to.deep.equal(baseline.body);
+      node.expect(JSON.stringify(response.body)).to.not.include('must-not-be-used');
     });
   });
 

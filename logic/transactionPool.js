@@ -61,38 +61,45 @@ function TransactionPool (broadcastInterval, releaseLimit, maxTxsPerQueue, trans
   self.bundledInterval = library.config.broadcasts.broadcastInterval;
   self.bundleLimit = library.config.broadcasts.releaseLimit;
 
-  // Bundled transaction timer
+  // Runs a scheduled pool job inside balancesSequence, the lock shared with
+  // block application and every other pool mutation (see Chain.applyBlock).
+  function runLocked (work, cb) {
+    if (library.balancesSequence) {
+      return library.balancesSequence.add(work, function () {
+        return setImmediate(cb);
+      });
+    }
+
+    return work(cb);
+  }
+
+  // Bundled transaction timer. It verifies bundled transactions against the
+  // confirmed state and queues them; a block applied between the check and the
+  // enqueue could otherwise queue a transaction that block just confirmed.
   function nextBundle (cb) {
-    self.processBundled(function (err) {
-      if (err) {
-        library.logger.log('transaction-pool', 'Bundled transaction timer', err);
-      }
-      return setImmediate(cb);
-    });
+    runLocked(function (bundleCb) {
+      self.processBundled(function (err) {
+        if (err) {
+          library.logger.log('transaction-pool', 'Bundled transaction timer', err);
+        }
+        return setImmediate(bundleCb);
+      });
+    }, cb);
   }
 
   jobsQueue.register('transactionPoolNextBundle', nextBundle, self.bundledInterval);
 
-  // Transaction expiry timer
+  // Transaction expiry timer. Expiring an applied unconfirmed transaction
+  // undoes it, so it runs in the same lock.
   function nextExpiry (cb) {
-    function expire (expireCb) {
+    runLocked(function (expireCb) {
       self.expireTransactions(function (err) {
         if (err) {
           library.logger.log('transaction-pool', 'Transaction expiry timer', err);
         }
         return setImmediate(expireCb);
       });
-    }
-
-    // Expiring an applied unconfirmed transaction undoes it, so it takes the
-    // same lock as block application and the other pool mutations.
-    if (library.balancesSequence) {
-      return library.balancesSequence.add(expire, function () {
-        return setImmediate(cb);
-      });
-    }
-
-    return expire(cb);
+    }, cb);
   }
 
   jobsQueue.register('transactionPoolNextExpiry', nextExpiry, self.expiryInterval);
@@ -293,8 +300,16 @@ TransactionPool.prototype.dropUnconfirmedTransaction = function (transaction, cb
   }
 
   modules.transactions.undoUnconfirmed(pooled, function (err) {
+    if (err) {
+      // logic.transaction.undoUnconfirmed either changed nothing or rolled its
+      // own u_balance credit back, so the effects are still applied. Keep the
+      // entry and its marker so a later undo (expiry retry, block rewind) can
+      // still reverse them; dropping it here would strand the debit.
+      return setImmediate(cb, err);
+    }
+
     self.removeUnconfirmedTransaction(id);
-    return setImmediate(cb, err);
+    return setImmediate(cb);
   });
 };
 
@@ -563,11 +578,15 @@ TransactionPool.prototype.undoUnconfirmedList = function (cb) {
 
       modules.transactions.undoUnconfirmed(transaction, function (err) {
         if (err) {
+          // The effects are still applied (see dropUnconfirmedTransaction).
+          // Keep the entry and stop: callers must not apply a block over a pool
+          // they could not rewind. Block application treats this as fatal, and
+          // startup rebuilds the u_* mirror from the confirmed state.
           library.logger.error('transaction-pool', 'Failed to undo unconfirmed transaction: ' + transaction.id, err);
-          self.removeUnconfirmedTransaction(transaction.id);
-        } else {
-          self.appliedUnconfirmed.delete(transaction.id);
+          return setImmediate(eachSeriesCb, err);
         }
+
+        self.appliedUnconfirmed.delete(transaction.id);
         return setImmediate(eachSeriesCb);
       });
     } else {
@@ -733,6 +752,17 @@ __private.processVerifyTransaction = function (transaction, broadcast, cb) {
           return setImmediate(waterCb, null, sender);
         }
       });
+    },
+    function checkPendingDelegateRegistration (sender, waterCb) {
+      // Pool-only rule; block validation is unchanged. Delegate.verify checks
+      // the confirmed isDelegate, so two registrations from one sender could
+      // both be applied and share u_isDelegate/u_username: undoing one (on
+      // expiry, for example) would clear the fields the other one set.
+      if (transaction.type === transactionTypes.DELEGATE && sender.u_isDelegate) {
+        return setImmediate(waterCb, 'Account already has a pending delegate registration');
+      }
+
+      return setImmediate(waterCb, null, sender);
     }
   ], function (err, sender) {
     if (!err) {
