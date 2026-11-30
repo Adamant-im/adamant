@@ -59,19 +59,41 @@ zabbix_export:
             - tag: component
               value: forging-outcome
           triggers:
-            - uuid: 04f660de0e194cb4aae4d2b17a534db5
-              expression: 'last(/ADAMANT Delegate forging outcome by HTTP/adm.delegate.missedblocks[{$ADM.DELEGATE.PUBLIC_KEY}])-min(/ADAMANT Delegate forging outcome by HTTP/adm.delegate.missedblocks[{$ADM.DELEGATE.PUBLIC_KEY}],{$ADM.DELEGATE.MISSED.WINDOW})>={$ADM.DELEGATE.MISSED.MAX}'
-              name: 'ADAMANT: Delegate missed {$ADM.DELEGATE.MISSED.MAX} or more blocks in {$ADM.DELEGATE.MISSED.WINDOW}'
-              priority: HIGH
-              description: 'A single missed block (network latency, a planned restart) does not alert. Repeated misses within the window mean the delegate is not forging. missedblocks is a lifetime counter, so the window start is its minimum.'
-              tags:
-                - tag: scope
-                  value: availability
             - uuid: 70268bc352ba4fc19a61d831eabdb4c3
               expression: 'nodata(/ADAMANT Delegate forging outcome by HTTP/adm.delegate.missedblocks[{$ADM.DELEGATE.PUBLIC_KEY}],{$ADM.DELEGATE.NODATA})=1'
               name: 'ADAMANT: Delegate outcome is unavailable'
               priority: AVERAGE
               description: 'The public API failed, returned an invalid payload, or the delegate is not in the active delegate list. Every delegate host shares the same public API, so keep {$ADM.DELEGATE.NODATA} long enough that a brief API outage does not alert on every delegate at once.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 3b1f6c2e5a8d4e7f9c0d1a2b3c4d5e6f
+          name: 'ADAMANT delegate: Missed blocks change since the previous poll'
+          type: DEPENDENT
+          key: 'adm.delegate.missedblocks.change[{$ADM.DELEGATE.PUBLIC_KEY}]'
+          delay: '0'
+          history: 30d
+          trends: '0'
+          value_type: FLOAT
+          description: 'Difference between this poll and the previous successful poll of the lifetime missedblocks counter. Positive values are new misses. A negative value means the node rolled the counter back (round rollback); a later restoration of the same count shows up as an equal positive value, so the two cancel out in a sum. After a polling gap, the first sample carries every miss recorded during the gap.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.delegate.missedblocks
+            - type: SIMPLE_CHANGE
+              parameters:
+                - ''
+          master_item:
+            key: adm.delegate.public-status
+          tags:
+            - tag: component
+              value: forging-outcome
+          triggers:
+            - uuid: 04f660de0e194cb4aae4d2b17a534db5
+              expression: 'sum(/ADAMANT Delegate forging outcome by HTTP/adm.delegate.missedblocks.change[{$ADM.DELEGATE.PUBLIC_KEY}],{$ADM.DELEGATE.MISSED.WINDOW})>={$ADM.DELEGATE.MISSED.MAX}'
+              name: 'ADAMANT: Delegate missed {$ADM.DELEGATE.MISSED.MAX} or more blocks in {$ADM.DELEGATE.MISSED.WINDOW}'
+              priority: HIGH
+              description: 'A single missed block (network latency, a planned restart) does not alert. The trigger sums the per-poll changes of the lifetime missedblocks counter over the window, so a rollback followed by a restoration cancels out and only net new misses count. Misses are attributed to the poll that observed them, so the default window is the 30 minutes of interest plus one 5 minute poll interval. After a polling gap the misses recorded during the gap are reported by the first poll that succeeds, and the problem clears once that sample leaves the window.'
               tags:
                 - tag: scope
                   value: availability
@@ -99,7 +121,7 @@ zabbix_export:
         - macro: '{$ADM.DELEGATE.PUBLIC_KEY}'
           value: ''
         - macro: '{$ADM.DELEGATE.MISSED.WINDOW}'
-          value: 30m
+          value: 35m
         - macro: '{$ADM.DELEGATE.MISSED.MAX}'
           value: '2'
         - macro: '{$ADM.DELEGATE.NODATA}'
