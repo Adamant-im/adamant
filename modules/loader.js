@@ -942,7 +942,10 @@ __private.sync = function (cb) {
         library.logger.debug('loader', 'Undoing unconfirmed transactions before sync…', {
           height: modules.blocks.lastBlock.get().height
         });
-        return modules.transactions.undoUnconfirmedList(next);
+        // Same lock as block application and fillPool (see Chain.applyBlock).
+        return library.balancesSequence.add(function (sequenceCb) {
+          modules.transactions.undoUnconfirmedList(sequenceCb);
+        }, next);
       }));
     },
     getPeersBefore: function (seriesCb) {
@@ -978,7 +981,9 @@ __private.sync = function (cb) {
         library.logger.debug('loader', 'Applying unconfirmed transactions after sync…', {
           height: modules.blocks.lastBlock.get().height
         });
-        return modules.transactions.applyUnconfirmedList(next);
+        return library.balancesSequence.add(function (sequenceCb) {
+          modules.transactions.applyUnconfirmedList(sequenceCb);
+        }, next);
       }));
     }
   }, function (err) {

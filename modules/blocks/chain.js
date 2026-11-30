@@ -334,6 +334,27 @@ __private.applyTransaction = function (block, transaction, sender, cb) {
  * @return {object}   cb.err Error if occurred
  */
 Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
+  // Block application mutates the confirmed and unconfirmed mem_accounts state and
+  // rewinds/re-applies the transaction pool. It must not interleave with other pool
+  // mutations (fillPool, received transactions, sync undo/apply phases), which run
+  // in balancesSequence; popLastBlock uses the same sequence for the reverse path.
+  // Mark block application as active while it waits for the lock too, so graceful
+  // shutdown and the loader stall watchdog keep waiting for a queued apply.
+  modules.blocks.isActive.set(true);
+  library.balancesSequence.add(function (sequenceCb) {
+    __private.applyBlock(block, broadcast, sequenceCb, saveBlock);
+  }, cb);
+};
+
+/**
+ * Applies a block. Must run inside library.balancesSequence (see applyBlock).
+ * @private
+ * @param {object}   block Full block
+ * @param {boolean}  broadcast Indicator that block needs to be broadcasted
+ * @param {Function} cb Callback function
+ * @param {boolean}  saveBlock Indicator that block needs to be saved to database
+ */
+__private.applyBlock = function (block, broadcast, cb, saveBlock) {
   // Prevent shutdown during database writes.
   modules.blocks.isActive.set(true);
 

@@ -888,7 +888,11 @@ Transactions.prototype.receiveTransactions = function (transactions, broadcast, 
  * @return {function} Calls transactionPool.fillPool
  */
 Transactions.prototype.fillPool = function (cb) {
-  return __private.transactionPool.fillPool(cb);
+  // fillPool applies queued transactions to the unconfirmed state. Run it in
+  // balancesSequence so it cannot interleave with block application.
+  library.balancesSequence.add(function (sequenceCb) {
+    __private.transactionPool.fillPool(sequenceCb);
+  }, cb);
 };
 
 /**
