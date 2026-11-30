@@ -1,0 +1,52 @@
+allOf:
+  - $ref: './RegisterTransactionBase.yaml'
+  - type: object
+    required:
+      - asset
+      - type
+    properties:
+      type:
+        type: integer
+        enum: [4]
+        description: Should be always equal to `4` — Multisignature registration
+      asset:
+        type: object
+        required:
+          - multisignature
+        properties:
+          multisignature:
+            type: object
+            required:
+              - min
+              - lifetime
+              - keysgroup
+            properties:
+              min:
+                type: integer
+                minimum: 1
+                maximum: 15
+              lifetime:
+                type: integer
+                minimum: 1
+                maximum: 72
+                description: Hours a pending transaction waits for member signatures
+              keysgroup:
+                type: array
+                minItems: 1
+                maxItems: 15
+                items:
+                  type: string
+                  description: Member public key prefixed with `+`
+example:
+  type: 4
+  amount: 0
+  senderId: 'U5450667915320866213'
+  senderPublicKey: '58032e75cd5ee0bbcacbed1e38c3da4bf0f162aba2d7513d2d2fba2184327bd3'
+  signature: '8f3896eed02dec037f53f963c9ab11bc09a9c64e7709ee0875eab2f25f1da24e76aa4f31daf1b704c51920def7808668df2513caf7b07b3b5dd29c484b00ff0f'
+  timestamp: 290000000
+  asset:
+    multisignature:
+      min: 1
+      lifetime: 24
+      keysgroup:
+        - '+cc64001d0017d6af363d6922295e1e78bde915cded0c7dc061d9f746b5673d88'

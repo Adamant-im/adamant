@@ -115,6 +115,38 @@ describe('transactions', function () {
     });
   });
 
+  describe('client-signed publishing', () => {
+    const { NODE_SIGNING_ERROR } = require('../../../helpers/clientSigning.js');
+
+    it('postTransactions should answer a request without a transaction', (done) => {
+      transactions.shared.postTransactions({ body: { type: 0 } }, (err) => {
+        expect(err).to.equal('Missing transaction');
+        done();
+      });
+    });
+
+    it('postTransactions should answer a request with an unknown type', (done) => {
+      transactions.shared.postTransactions({ body: { transaction: { type: 42 } } }, (err) => {
+        expect(err).to.equal('Unknown transaction type 42');
+        done();
+      });
+    });
+
+    ['secret', 'secondSecret', 'multisigAccountPublicKey'].forEach((field) => {
+      ['postTransactions', 'processTransactions'].forEach((method) => {
+        it(`${method} should reject ${field} without echoing it`, (done) => {
+          const body = { transaction: { type: 0, signature: 'ab' }, [field]: 'value-that-must-not-leak' };
+
+          transactions.shared[method]({ body }, (err) => {
+            expect(err).to.equal(NODE_SIGNING_ERROR);
+            expect(String(err)).to.not.include('value-that-must-not-leak');
+            done();
+          });
+        });
+      });
+    });
+  });
+
   describe('shared', () => {
     describe('getTransactions', () => {
       const getTransactionsKeys = ['transactions', 'count'];

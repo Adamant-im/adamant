@@ -3,12 +3,11 @@
 var async = require('async');
 var crypto = require('crypto');
 var os = require('os');
-var sandboxHelper = require('../helpers/sandbox.js');
 var semver = require('semver');
 var sql = require('../sql/system.js');
 
 // Private fields
-var modules, library, self, __private = {}, shared = {};
+var modules, library, self, __private = {};
 
 var rcRegExp = /[a-z]+$/;
 
@@ -215,17 +214,6 @@ System.prototype.update = function (cb) {
     modules.transport.headers(__private);
     return setImmediate(cb, err);
   });
-};
-
-/**
- * Calls helpers.sandbox.callMethod().
- * @implements module:helpers#callMethod
- * @param {function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {function} cb - Callback function.
- */
-System.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
 };
 
 // Events

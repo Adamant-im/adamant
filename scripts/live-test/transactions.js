@@ -51,7 +51,7 @@ function createRandomAddress () {
  * @param {string} secret - Passphrase.
  */
 function keypairFromSecret (secret) {
-  return accounts.makeKeypair(accounts.createPassPhraseHash(secret));
+  return ed.makeKeypair(ed.createPassPhraseHash(secret));
 }
 
 /**

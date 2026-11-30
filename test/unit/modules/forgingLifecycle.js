@@ -13,6 +13,7 @@ const jobsQueue = require('../../../helpers/jobsQueue.js');
 const promptSecret = require('../../../helpers/promptSecret.js');
 const Sequence = require('../../../helpers/sequence.js');
 const Delegates = require('../../../modules/delegates.js');
+const { randomPassphrase } = require('../../common/utils.js');
 const slots = require('../../../helpers/slots.js');
 
 const PASSPHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -398,7 +399,7 @@ describe('encrypted delegate forging lifecycle', function () {
       startDelegates(function (blob) {
         return [
           blob,
-          forgingSecret.encrypt(ed.generatePassphrase(), 'a different operator password')
+          forgingSecret.encrypt(randomPassphrase(), 'a different operator password')
         ];
       }, function (err) {
         if (err) {

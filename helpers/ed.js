@@ -24,15 +24,6 @@ ed.isValidPassphrase = function (passphrase) {
 };
 
 /**
- * Generates a new passphrase
- * @return {string} passphrase
- */
-ed.generatePassphrase = function () {
-  const secretMnemonic = new mnemonic(mnemonic.Words.ENGLISH);
-  return secretMnemonic.phrase;
-};
-
-/**
  * Creates a hash based on a passphrase.
  * @param {string} passPhrase
  * @return {string} hash

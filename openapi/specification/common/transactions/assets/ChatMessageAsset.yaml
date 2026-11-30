@@ -17,9 +17,9 @@ properties:
         description: Nonce
       type:
         type: integer
-        enum: [1, 2, 3]
+        enum: [0, 1, 2, 3]
         description:
-          Type of chat message (1 - Basic Encrypted Message, 2 - Rich Content Message, 3 - Signal Message).
+          Type of chat message (0 - Legacy Message, 1 - Basic Encrypted Message, 2 - Rich Content Message, 3 - Signal Message).
           See details https://docs.adamant.im/api-types/message-types.html
 example:
   chat:

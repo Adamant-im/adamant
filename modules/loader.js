@@ -5,14 +5,13 @@ var constants = require('../helpers/constants.js');
 var createSyncWatchdog = require('../helpers/syncWatchdog.js');
 var jobsQueue = require('../helpers/jobsQueue.js');
 var ip = require('neoip');
-var sandboxHelper = require('../helpers/sandbox.js');
 var schema = require('../schema/loader.js');
 var sql = require('../sql/loader.js');
 
 require('colors');
 
 // Private fields
-var modules, library, self, __private = {}, shared = {};
+var modules, library, self, __private = {};
 
 __private.loaded = false;
 __private.ready = false;
@@ -656,7 +655,17 @@ __private.loadBlockChain = function () {
     function updateMemAccounts (t) {
       var results = [];
 
+      // The pool is empty at startup, so the whole u_* mirror, including the
+      // unconfirmed vote and multisignature relation tables, must equal the
+      // confirmed state. This is also the recovery path after a failed
+      // unconfirmed write (Transactions.recoverUnconfirmedState).
       return t.none(sql.updateMemAccounts).then(function () {
+        return sql.resetUnconfirmedRelations.reduce(function (previous, statement) {
+          return previous.then(function () {
+            return t.none(statement);
+          });
+        }, Promise.resolve());
+      }).then(function () {
         return t.query(sql.getOrphanedMemAccounts);
       }).then(function (orphanedMemAccounts) {
         results[1] = orphanedMemAccounts;
@@ -942,7 +951,10 @@ __private.sync = function (cb) {
         library.logger.debug('loader', 'Undoing unconfirmed transactions before sync…', {
           height: modules.blocks.lastBlock.get().height
         });
-        return modules.transactions.undoUnconfirmedList(next);
+        // Same lock as block application and fillPool (see Chain.applyBlock).
+        return library.balancesSequence.add(function (sequenceCb) {
+          modules.transactions.undoUnconfirmedList(sequenceCb);
+        }, next);
       }));
     },
     getPeersBefore: function (seriesCb) {
@@ -978,7 +990,9 @@ __private.sync = function (cb) {
         library.logger.debug('loader', 'Applying unconfirmed transactions after sync…', {
           height: modules.blocks.lastBlock.get().height
         });
-        return modules.transactions.applyUnconfirmedList(next);
+        return library.balancesSequence.add(function (sequenceCb) {
+          modules.transactions.applyUnconfirmedList(sequenceCb);
+        }, next);
       }));
     }
   }, function (err) {
@@ -1135,18 +1149,6 @@ Loader.prototype.isReadyToSync = function () {
  */
 Loader.prototype.getTotalBlocks = function () {
   return __private.total;
-};
-
-/**
- * Calls helpers.sandbox.callMethod().
- * @param {Function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {Function} cb - Callback function.
- *
- * @implements module:helpers#callMethod
- */
-Loader.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(shared, call, args, cb);
 };
 
 /**

@@ -64,7 +64,8 @@ describe('GET /peer/list', function () {
           node.expect(res.body).to.have.property('peers').that.is.an('array');
           res.body.peers.forEach(function (peer) {
             node.expect(peer).to.have.property('ip').that.is.a('string');
-            node.expect(peer.ip).not.to.equal(ip.address('public'));
+            const sameAddress = [ip.address('public'), node.config.address].includes(peer.ip);
+            node.expect(sameAddress && peer.port === node.config.port).to.be.false;
           });
           done();
         });

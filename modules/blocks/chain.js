@@ -6,6 +6,7 @@ var crypto = require('crypto');
 var Inserts = require('../../helpers/inserts.js');
 var sql = require('../../sql/blocks.js');
 var transactionTypes = require('../../helpers/transactionTypes.js');
+const UnconfirmedWriteError = require('../../helpers/unconfirmedWriteError.js');
 
 var modules, library, self, __private = {};
 
@@ -334,6 +335,33 @@ __private.applyTransaction = function (block, transaction, sender, cb) {
  * @return {object}   cb.err Error if occurred
  */
 Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
+  // Block application mutates the confirmed and unconfirmed mem_accounts state and
+  // rewinds/re-applies the transaction pool. It must not interleave with other pool
+  // mutations (fillPool, received transactions, sync undo/apply phases), which run
+  // in balancesSequence; popLastBlock uses the same sequence for the reverse path.
+  // Mark block application as active while it waits for the lock too, so graceful
+  // shutdown and the loader stall watchdog keep waiting for a queued apply.
+  modules.blocks.isActive.set(true);
+  library.balancesSequence.add(function (sequenceCb) {
+    __private.applyBlock(block, broadcast, sequenceCb, saveBlock);
+  }, function (err) {
+    if (err instanceof UnconfirmedWriteError) {
+      // The worker may have been rejected before it could clear this flag.
+      modules.blocks.isActive.set(false);
+    }
+    return setImmediate(cb, err);
+  });
+};
+
+/**
+ * Applies a block. Must run inside library.balancesSequence (see applyBlock).
+ * @private
+ * @param {object}   block Full block
+ * @param {boolean}  broadcast Indicator that block needs to be broadcasted
+ * @param {Function} cb Callback function
+ * @param {boolean}  saveBlock Indicator that block needs to be saved to database
+ */
+__private.applyBlock = function (block, broadcast, cb, saveBlock) {
   // Prevent shutdown during database writes.
   modules.blocks.isActive.set(true);
 
@@ -356,10 +384,12 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
   }
 
   // Transactions to rewind in case of error.
-  var appliedTransactions = {};
+  var appliedTransactions = [];
 
   // List of unconfirmed transactions ids.
   var unconfirmedTransactionIds;
+  // Set when a transaction of this block failed its unconfirmed apply.
+  let unconfirmedStageFailed = false;
 
   async.series({
     // Rewind any unconfirmed transactions before applying block.
@@ -368,14 +398,11 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
     undoUnconfirmedList: function (seriesCb) {
       modules.transactions.undoUnconfirmedList(function (err, ids) {
         if (err) {
-          // Fatal error, memory tables will be inconsistent
           library.logger.error('transactions', 'Failed to undo unconfirmed list', err);
-
-          return process.exit(0);
-        } else {
-          unconfirmedTransactionIds = ids;
-          return setImmediate(seriesCb);
+          return setImmediate(seriesCb, err);
         }
+        unconfirmedTransactionIds = ids;
+        return setImmediate(seriesCb);
       });
     },
     // Apply transactions to unconfirmed mem_accounts fields.
@@ -383,48 +410,55 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
       async.eachSeries(block.transactions, function (transaction, eachSeriesCb) {
         // DATABASE write
         modules.accounts.setAccountAndGet({ publicKey: transaction.senderPublicKey }, function (err, sender) {
+          if (err) {
+            return setImmediate(eachSeriesCb, err);
+          }
           // DATABASE: write
           modules.transactions.applyUnconfirmed(transaction, sender, function (err) {
             if (err) {
-              err = ['Failed to apply transaction:', transaction.id, '-', err].join(' ');
-              library.logger.error('transactions', err, transaction);
+              library.logger.error('transactions', 'Failed to apply unconfirmed transaction: ' + transaction.id, err);
               return setImmediate(eachSeriesCb, err);
             }
 
-            appliedTransactions[transaction.id] = transaction;
-
-            // Remove the transaction from the node queue, if it was present.
-            var index = unconfirmedTransactionIds.indexOf(transaction.id);
-            if (index >= 0) {
-              unconfirmedTransactionIds.splice(index, 1);
-            }
-
+            appliedTransactions.push(transaction);
             return setImmediate(eachSeriesCb);
           });
         });
-      }, function (err) {
-        if (err) {
-          // Rewind any already applied unconfirmed transactions.
-          // Leaves the database state as per the previous block.
-          async.eachSeries(block.transactions, function (transaction, eachSeriesCb) {
-            modules.accounts.getAccount({ publicKey: transaction.senderPublicKey }, function (err, sender) {
-              if (err) {
-                return setImmediate(eachSeriesCb, err);
-              }
-              // The transaction has been applied?
-              if (appliedTransactions[transaction.id]) {
-                // DATABASE: write
-                library.logic.transaction.undoUnconfirmed(transaction, sender, eachSeriesCb);
-              } else {
-                return setImmediate(eachSeriesCb);
-              }
-            });
-          }, function (err) {
-            return setImmediate(seriesCb, err);
-          });
-        } else {
+      }, function (applyErr) {
+        if (!applyErr) {
           return setImmediate(seriesCb);
         }
+        if (applyErr instanceof UnconfirmedWriteError) {
+          modules.transactions.recoverUnconfirmedState(applyErr);
+          return setImmediate(seriesCb, applyErr);
+        }
+
+        // Consensus rule: a failed unconfirmed apply does not reject the
+        // block. Earlier versions unwind the staged transactions and then still
+        // apply and save the block (their unwind callback drops the original
+        // error); only a failed confirmed apply stops them. Rejecting here
+        // would fork this node off on blocks the rest of the network accepts,
+        // for example two registrations of one DApp name or two type-1
+        // transactions from one sender. Unwind, continue, and rebuild the u_*
+        // mirror from the confirmed state once the block is applied.
+        unconfirmedStageFailed = true;
+        library.logger.warn('blocks', 'Unconfirmed apply failed for a transaction in the block; applying the block confirmed and resetting the unconfirmed state', {
+          id: block.id,
+          height: block.height,
+          error: applyErr
+        });
+
+        async.eachSeries(appliedTransactions.reverse(), (transaction, next) => {
+          modules.transactions.undoUnconfirmed(transaction, next);
+        }, function (undoErr) {
+          if (undoErr) {
+            const recoveryError = new UnconfirmedWriteError(undoErr);
+            modules.transactions.recoverUnconfirmedState(recoveryError);
+            return setImmediate(seriesCb, recoveryError);
+          }
+
+          return setImmediate(seriesCb);
+        });
       });
     },
     // Block and transactions are ok.
@@ -455,6 +489,25 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
         });
       }, function (err) {
         return setImmediate(seriesCb, err);
+      });
+    },
+    // After a failed unconfirmed apply the block's unconfirmed effects are
+    // missing. The pool is fully rewound at this point, so the whole u_*
+    // mirror must equal the confirmed state: reset it before the pool is
+    // re-applied.
+    resetUnconfirmedState: function (seriesCb) {
+      if (!unconfirmedStageFailed) {
+        return setImmediate(seriesCb);
+      }
+
+      modules.transactions.resetUnconfirmedState(function (err) {
+        if (err) {
+          const recoveryError = new UnconfirmedWriteError(err);
+          modules.transactions.recoverUnconfirmedState(recoveryError);
+          return setImmediate(seriesCb, recoveryError);
+        }
+
+        return setImmediate(seriesCb);
       });
     },
     // Optionally save the block to the database.

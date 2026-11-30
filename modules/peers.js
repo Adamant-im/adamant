@@ -11,14 +11,13 @@ var fs = require('fs');
 var ip = require('neoip');
 var path = require('path');
 var pgp = require('pg-promise')(); // We also initialize library here
-var sandboxHelper = require('../helpers/sandbox.js');
 var schema = require('../schema/peers.js');
 var Peer = require('../logic/peer.js');
 var sql = require('../sql/peers.js');
 var util = require('util');
 
 // Private fields
-var modules, library, self, __private = {}, shared = {};
+var modules, library, self, __private = {};
 
 /**
  * Initializes library with scope content.
@@ -306,17 +305,6 @@ __private.dbSave = function (cb) {
 };
 
 // Public methods
-/**
- * Calls helpers.sandbox.callMethod().
- * @param {Function} call - Method to call.
- * @param {*} args - List of arguments.
- * @param {Function} cb - Callback function.
- *
- * @implements module:helpers#callMethod
- */
-Peers.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(Peers.prototype.shared, call, args, cb);
-};
 
 /**
  * Sets peer state to active (2).

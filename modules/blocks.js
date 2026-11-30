@@ -1,7 +1,6 @@
 'use strict';
 
 var constants = require('../helpers/constants.js');
-var sandboxHelper = require('../helpers/sandbox.js');
 // Submodules
 var blocksAPI = require('./blocks/api');
 var blocksVerify = require('./blocks/verify');
@@ -148,20 +147,6 @@ Blocks.prototype.isCleaning = {
 };
 
 /**
- * Sandbox API wrapper
- *
- * @public
- * @async
- * @method sandboxApi
- * @param  {string}   call Name of the function to be called
- * @param  {object}   args Arguments
- * @param  {Function} cb Callback function
- */
-Blocks.prototype.sandboxApi = function (call, args, cb) {
-  sandboxHelper.callMethod(Blocks.prototype.shared, call, args, cb);
-};
-
-/**
  * Handle modules initialization.
  * Modules are not required in this file.
  * @param {modules} scope Exposed modules
@@ -216,7 +201,6 @@ Blocks.prototype.isLoaded = function () {
   // Return 'true' if 'modules' are present
   return __private.loaded;
 };
-
 
 // Export
 module.exports = Blocks;

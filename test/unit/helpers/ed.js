@@ -34,19 +34,6 @@ describe('ed', () => {
     });
   });
 
-  describe('generatePassphrase()', () => {
-    it('should generate a valid mnemonic', () => {
-      const generated = ed.generatePassphrase();
-      expect(ed.isValidPassphrase(generated)).to.be.true;
-    });
-
-    it('should generate a different mnemonic each time', () => {
-      const a = ed.generatePassphrase();
-      const b = ed.generatePassphrase();
-      expect(a).to.not.equal(b);
-    });
-  });
-
   describe('createPassPhraseHash()', () => {
     it('should create a SHA256 hash buffer', () => {
       const h = ed.createPassPhraseHash(passphrase);

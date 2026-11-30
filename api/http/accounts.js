@@ -43,10 +43,6 @@ function AccountsHttpApi (accountsModule, app) {
     'get /count': 'count'
   });
 
-  if (process.env.DEBUG && process.env.DEBUG.toUpperCase() === 'TRUE') {
-    router.map(accountsModule.internal, { 'get /getAllAccounts': 'getAllAccounts' });
-  }
-
   router.get('/top', httpApi.middleware.sanitize('query', schema.top, accountsModule.internal.top));
 
   httpApi.registerEndpoint('/api/accounts', app, router, accountsModule.isLoaded);

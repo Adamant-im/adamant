@@ -2899,13 +2899,15 @@ async function runTransactionHappyPathScenario (context) {
       tx.createSignatureTransaction(signatureAccount, secondSignatureKey),
       'second-signature registration'
   );
-  await submitAcceptedTransaction(
-      context,
-      client,
-      transactions,
-      tx.createMultisignatureTransaction(multisignatureAccount, [multisignatureMember]),
-      'multisignature registration'
-  );
+  const registration = tx.createMultisignatureTransaction(multisignatureAccount, [multisignatureMember]);
+  await submitTransaction(context, client, '/api/transactions', { transaction: registration }, 'multisignature registration');
+  transactions.push(publicTransaction(registration, 'multisignature registration'));
+  const observers = context.target.transactionObservationNodes || context.target.nodes;
+  const registrations = await Promise.all(observers.map((node) => {
+    return waitForTransactionConfirmation(context, context.clientFor(node), registration.id, 'multisignature registration');
+  }));
+  context.assert(new Set(registrations.map((entry) => entry.blockId)).size === 1,
+      'Multisignature registration must be confirmed in the same block on every observed node.');
 
   const dappName = 'live' + crypto.randomBytes(5).toString('hex');
   const dappLink = 'https://example.com/' + dappName + '.zip';
@@ -2929,7 +2931,9 @@ async function runTransactionHappyPathScenario (context) {
   if (context.options.waitBlocks > 0) {
     await waitForBlocks(context, context.options.waitBlocks);
   }
-  await waitForDapp(context, client, dapp.id, 'dapp registration');
+  // The node no longer serves /api/dapps listings; confirmation of the
+  // registration transaction is what the transfers below depend on.
+  await waitForTransactionConfirmation(context, client, dapp.id, 'dapp registration');
 
   const balanceBeforeDappTransfers = {
     sender: await getConfirmedAccountBalance(context, client, fresh.address, 'DApp author'),
@@ -5407,40 +5411,6 @@ async function waitForAccountDelegate (context, client, address, delegatePublicK
       expectedPresent +
       ' on ' +
       address +
-      '. Last response: ' +
-      JSON.stringify(lastBody)
-  );
-}
-
-/**
- * Waits until a registered DApp is visible through the public API.
- * @param {object} context - Runner context.
- * @param {HttpClient} client - Target REST client.
- * @param {string} dappId - DApp transaction id.
- * @param {string} label - Human-readable wait label.
- */
-async function waitForDapp (context, client, dappId, label) {
-  const deadline = Date.now() + context.options.blockWaitTimeoutMs;
-  let lastBody;
-
-  while (Date.now() < deadline) {
-    const result = await client.get('/api/dapps/get?id=' + encodeURIComponent(dappId));
-
-    context.metrics.latency('dapps.get', result.latencyMs);
-    lastBody = result.body;
-
-    if (result.ok && result.body && result.body.success && result.body.dapp && result.body.dapp.transactionId === dappId) {
-      return result.body.dapp;
-    }
-
-    await sleep(context.options.pollIntervalMs);
-  }
-
-  throw Error(
-      'Timed out waiting for ' +
-      label +
-      ' dapp ' +
-      dappId +
       '. Last response: ' +
       JSON.stringify(lastBody)
   );

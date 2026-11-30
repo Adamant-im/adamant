@@ -323,7 +323,7 @@ When `routes` is configured, each counted request (excluding `OPTIONS` CORS pref
 - `status` (`GET` cheap node/fee/version reads; default cap `12000`, no slow-down):
   `/api/loader/status`, `/api/loader/status/sync`, `/api/loader/status/ping`, `/api/node/status`, `/api/blocks/getheight`, `/api/blocks/getepoch`, `/api/blocks/getnethash`, `/api/blocks/getbroadhash`, `/api/blocks/getfee`, `/api/blocks/getfees`, `/api/blocks/getmilestone`, `/api/blocks/getreward`, `/api/blocks/getsupply`, `/api/blocks/getstatus`, `/api/peers/version`.
 - `publish` (`POST` and `PUT` state-changing submissions; default cap `300`, slow-down after `120` by `50` ms/request, max `1500` ms):
-  `/api/transactions`, `/api/transactions/process`, `/api/accounts/new`, `/api/accounts/delegates`, `/api/delegates`, `/api/chats/process`, `/api/states/store`, `/api/signatures`, `/api/multisignatures`, `/api/multisignatures/sign`.
+  `/api/transactions`, `/api/transactions/process`, `/api/accounts/new`, `/api/accounts/delegates`, `/api/delegates`, `/api/chats/process`, `/api/states/store`.
 - `read` (every other counted public API request, including `GET /api/transactions`, `/api/chatrooms/*`, `/api/states/get`, etc.; default cap `3000`, slow-down after `1000` by `25` ms/request, max `1000` ms).
 
 ### Migrating Legacy `limits` Blocks

@@ -24,7 +24,7 @@ info:
     - [API Docs](https://docs.adamant.im) — reference documentation
     - [OpenAPI JSON](schema.json) — bundled specification
     - [OpenAPI Source](https://github.com/Adamant-im/adamant/tree/dev/openapi) — source of this specification
-  version: 0.11.1
+  version: 0.11.2
 
 servers:
   - url: https://lake.adamant.im/api
@@ -479,7 +479,10 @@ paths:
       tags:
         - Chats
       operationId: sendMessage
-      description: Broadcast transactions of `type 8 — Chat/Message`
+      description: >-
+        Broadcast transactions of `type 8 — Chat/Message`.
+        The transaction must be signed by the client. Requests that contain `secret`,
+        `secondSecret` or `multisigAccountPublicKey` are rejected; the node never signs.
       requestBody:
         content:
           application/json:
@@ -516,7 +519,10 @@ paths:
       tags:
         - Delegates and Voting
       operationId: registerNewDelegate
-      description: Register new delegate
+      description: >-
+        Register new delegate.
+        The transaction must be signed by the client. Requests that contain `secret`,
+        `secondSecret` or `multisigAccountPublicKey` are rejected; the node never signs.
       requestBody:
         content:
           application/json:
@@ -655,7 +661,10 @@ paths:
       tags:
         - Delegates and Voting
       operationId: voteForDelegates
-      description: Vote for delegates
+      description: >-
+        Vote for delegates.
+        The transaction must be signed by the client. Requests that contain `secret`,
+        `secondSecret` or `multisigAccountPublicKey` are rejected; the node never signs.
       requestBody:
         content:
           application/json:
@@ -978,7 +987,10 @@ paths:
       tags:
         - KVS
       operationId: setKVS
-      description: Creates a KVS transaction (`type 9`)
+      description: >-
+        Creates a KVS transaction (`type 9`).
+        The transaction must be signed by the client. Requests that contain `secret`,
+        `secondSecret` or `multisigAccountPublicKey` are rejected; the node never signs.
       requestBody:
         content:
           application/json:
@@ -1021,7 +1033,12 @@ paths:
       tags:
         - Transactions
       operationId: sendTransaction
-      description: Broadcast [any type](https://docs.adamant.im/api-types/transaction-types.html) of transaction
+      description: >-
+        Broadcast [any type](https://docs.adamant.im/api-types/transaction-types.html) of transaction.
+        Every request gets a response: a request without a `transaction` object fails with
+        `Missing transaction`, and an unknown `type` fails with `Unknown transaction type <type>`.
+        The transaction must be signed by the client. Requests that contain `secret`,
+        `secondSecret` or `multisigAccountPublicKey` are rejected; the node never signs.
       requestBody:
         content:
           application/json:
@@ -1141,9 +1158,11 @@ paths:
       tags:
         - Transactions
       operationId: sendTokens
-      description:
+      description: >-
         Broadcast transactions of `type 0 — Token transfer` or `type 8 — Chat/Message`.
-        See [Transaction Types](https://docs.adamant.im/api-types/transaction-types.html)
+        See [Transaction Types](https://docs.adamant.im/api-types/transaction-types.html).
+        The transaction must be signed by the client. Requests that contain `secret`,
+        `secondSecret` or `multisigAccountPublicKey` are rejected; the node never signs.
       requestBody:
         content:
           application/json:

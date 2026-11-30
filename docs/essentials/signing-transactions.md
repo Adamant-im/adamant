@@ -162,3 +162,8 @@ Implementation example of transaction signing can be found in [adamant-api-jscli
 ## Broadcasting transactions
 
 When transaction is formed and signed, it can be broadcasted to the network using [POST endpoint](/api-endpoints/transactions.md#register-transaction).
+
+Nodes accept only transactions signed by the client. Never send a passphrase to a node:
+
+- A request that contains `secret`, `secondSecret` or `multisigAccountPublicKey`, at the top level or inside `transaction`, is rejected with `Transactions must be signed by the client; secret, secondSecret and multisigAccountPublicKey are not accepted`.
+- An account with a second signature signs the transaction with its first key (`signature`), then signs it again with its second key (`signSignature`) over the bytes that include `signature`. The node checks both signatures; it does not need the second passphrase. A transaction from such an account without `signSignature` is rejected.
