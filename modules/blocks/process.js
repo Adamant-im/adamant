@@ -224,6 +224,30 @@ Process.prototype.loadBlocksOffset = function (limit, offset, verify, cb, should
 };
 
 /**
+ * Copies a pooled transaction for a block being forged. Block processing
+ * assigns blockId and objectNormalize deletes null asset fields, and
+ * processSignature can append to `signatures` while forging awaits peers, so
+ * the block gets its own asset and signatures and the pooled entry stays as it
+ * was if the block is refused.
+ * @private
+ * @param {transaction} transaction Pooled transaction.
+ * @return {transaction} Copy owned by the block.
+ */
+__private.stageForBlock = function (transaction) {
+  var staged = Object.assign({}, transaction);
+
+  if (transaction.asset) {
+    staged.asset = _.cloneDeep(transaction.asset);
+  }
+
+  if (Array.isArray(transaction.signatures)) {
+    staged.signatures = transaction.signatures.slice();
+  }
+
+  return staged;
+};
+
+/**
  * Ask remote peer for blocks and process them
  *
  * @async
@@ -350,8 +374,18 @@ Process.prototype.generateBlock = function (keypair, timestamp, cb) {
       if (library.logic.transaction.ready(transaction, sender)) {
         // Verify transaction
         library.logic.transaction.verify(transaction, sender, function (err) {
-          // Block verification assigns blockId. Keep it off the pooled copy.
-          ready.push({ ...transaction });
+          if (err) {
+            // Leave it out of this block; the pool drops it on its next
+            // re-verification. Forging it would make processBlock refuse the
+            // whole block and miss the slot.
+            library.logger.debug('blocks', 'Skipping invalid pooled transaction while forging', {
+              id: transaction.id,
+              error: err
+            });
+            return setImmediate(cb);
+          }
+
+          ready.push(__private.stageForBlock(transaction));
           return setImmediate(cb);
         });
       } else {

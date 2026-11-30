@@ -23,6 +23,7 @@ The node no longer accepts passphrases. Every transaction must be signed by the 
 - Unconfirmed delegate registrations no longer write the confirmed `isDelegate`/`username` fields.
 - Expired unconfirmed transactions are undone before they leave the pool, and sync no longer undoes pooled transactions twice, so the `u_*` mirror in `mem_accounts` stays consistent until restart.
 - If a storage failure leaves an unconfirmed write uncertain, the node drains balance processing and exits with a failure status. A restart restores the unconfirmed mirror from the confirmed state.
+- A forging delegate leaves pooled transactions that fail verification out of its block, instead of forging a block that its own checks then refuse.
 
 ## v0.11.1 Patch Release
 

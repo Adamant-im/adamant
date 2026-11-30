@@ -9,8 +9,17 @@ var valid_url = require('valid-url');
 // Private fields
 var library, __private = {};
 
+// Names and links reserved by pending pool submissions.
 __private.unconfirmedNames = {};
 __private.unconfirmedLinks = {};
+// Names and links staged by block application (transactions with blockId).
+// Kept apart from pool reservations so staging or rewinding a block never
+// touches a pending submission. Like the single set this replaces, it holds
+// every registration applied since startup until its undoUnconfirmed: block
+// replay (loadBlocksOffset) does not run DApp.verify, so this set is the only
+// duplicate check there.
+__private.blockNames = {};
+__private.blockLinks = {};
 __private.unconfirmedAscii = {};
 
 /**
@@ -292,22 +301,20 @@ DApp.prototype.undo = function (trs, block, sender, cb) {
  * @return {setImmediateCallback} cb|errors
  */
 DApp.prototype.applyUnconfirmed = function (trs, sender, cb) {
-  // The reservation coordinates pending submissions only. Blocks have their
-  // own validation and apply no unconfirmed DApp asset state.
-  if (trs.blockId) {
-    return setImmediate(cb);
-  }
+  var reserved = __private.reservationsFor(trs);
 
-  if (__private.unconfirmedNames[trs.asset.dapp.name]) {
+  // Consensus rule for staged transactions: a block that registers the same
+  // name or link twice is rejected here, exactly as before the split.
+  if (reserved.names[trs.asset.dapp.name]) {
     return setImmediate(cb, 'Application name already exists');
   }
 
-  if (trs.asset.dapp.link && __private.unconfirmedLinks[trs.asset.dapp.link]) {
+  if (trs.asset.dapp.link && reserved.links[trs.asset.dapp.link]) {
     return setImmediate(cb, 'Application link already exists');
   }
 
-  __private.unconfirmedNames[trs.asset.dapp.name] = true;
-  __private.unconfirmedLinks[trs.asset.dapp.link] = true;
+  reserved.names[trs.asset.dapp.name] = true;
+  reserved.links[trs.asset.dapp.link] = true;
 
   return setImmediate(cb);
 };
@@ -321,14 +328,27 @@ DApp.prototype.applyUnconfirmed = function (trs, sender, cb) {
  * @return {setImmediateCallback} cb
  */
 DApp.prototype.undoUnconfirmed = function (trs, sender, cb) {
-  if (trs.blockId) {
-    return setImmediate(cb);
-  }
+  var reserved = __private.reservationsFor(trs);
 
-  delete __private.unconfirmedNames[trs.asset.dapp.name];
-  delete __private.unconfirmedLinks[trs.asset.dapp.link];
+  delete reserved.names[trs.asset.dapp.name];
+  delete reserved.links[trs.asset.dapp.link];
 
   return setImmediate(cb);
+};
+
+/**
+ * Reservation sets for a transaction: block staging for a transaction that
+ * carries blockId, pending pool reservations otherwise.
+ * @private
+ * @param {transaction} trs
+ * @return {{names: object, links: object}}
+ */
+__private.reservationsFor = function (trs) {
+  if (trs.blockId) {
+    return { names: __private.blockNames, links: __private.blockLinks };
+  }
+
+  return { names: __private.unconfirmedNames, links: __private.unconfirmedLinks };
 };
 
 /**
