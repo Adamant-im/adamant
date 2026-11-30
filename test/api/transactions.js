@@ -839,6 +839,28 @@ describe('Client-signed publishing', function () {
     return Math.floor((Date.now() - constants.epochTime.getTime()) / 1000);
   }
 
+  function waitForConfirmation (id, done) {
+    if (!id) {
+      return done();
+    }
+
+    var deadline = Date.now() + 110000;
+
+    (function poll () {
+      node.get('/api/transactions/get?id=' + id, function (err, res) {
+        if (!err && res.body.success && res.body.transaction && res.body.transaction.height) {
+          return done();
+        }
+
+        if (Date.now() > deadline) {
+          return done(new Error('Transaction ' + id + ' was not confirmed in time'));
+        }
+
+        setTimeout(poll, 1000);
+      });
+    })();
+  }
+
   function signedTransfer (sender, options) {
     var trs = {
       type: transactionTypes.SEND,
@@ -947,6 +969,15 @@ describe('Client-signed publishing', function () {
   });
 
   describe('account with a second signature', function () {
+    var acceptedTransferId;
+
+    // Leave no pending transfer behind: the next suite checks that its own
+    // unconfirmed transaction is listed first.
+    after(function (done) {
+      this.timeout(120000);
+      waitForConfirmation(acceptedTransferId, done);
+    });
+
     before(function (done) {
       var trs = {
         type: transactionTypes.SIGNATURE,
@@ -971,6 +1002,7 @@ describe('Client-signed publishing', function () {
       }, function (err, res) {
         node.expect(res.body).to.have.property('success').to.be.true;
         node.expect(res.body).to.have.property('transactionId').that.is.a('string');
+        acceptedTransferId = res.body.transactionId;
         done();
       });
     });
