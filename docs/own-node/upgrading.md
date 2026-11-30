@@ -1,10 +1,16 @@
 # Upgrading to v0.11.0
 
-This page summarizes breaking changes, configuration migrations, and operational updates introduced in ADAMANT Node `v0.11.0`. The patch release `v0.11.1` is listed first.
+This page summarizes breaking changes, configuration migrations, and operational updates introduced in ADAMANT Node `v0.11.0`. The patch releases `v0.11.2` and `v0.11.1` are listed first.
 
-## Unreleased Changes
+## v0.11.2 Patch Release
 
-These changes are on the `dev` branch and ship with the next node release.
+`v0.11.2` fixes how a node keeps its unconfirmed (`u_*`) account state in step with block application. On mainnet a delegate registration from the transaction pool was applied in the middle of a block. That corrupted the delegate's account row, and the node stopped syncing on the next block ([#313](https://github.com/Adamant-im/adamant/issues/313)). The release also removes the legacy HTTP API paths that took passphrases ([#310](https://github.com/Adamant-im/adamant/issues/310)).
+
+- **Who should upgrade**: every node, forging nodes first. Nodes on `v0.10.x` or `v0.11.0` can go straight to `v0.11.2`; all `v0.11.0` migration steps below still apply.
+- **Compatibility**: no consensus, serialization, fee, activation-height or SQL schema change. A `v0.11.2` node accepts and rejects exactly the same blocks as `v0.10.x` and `v0.11.x` nodes, so the network can upgrade node by node. HTTP API clients should check the breaking changes below.
+- **Upgrade**: `npm ci --omit=dev`, then a graceful restart. If the native PostgreSQL driver fails to load after `npm ci`, rebuild `node_modules/libpq` for the active Node.js version (see `AGENTS.md`).
+- **Encrypted forging**: after the restart, unlock encrypted delegates again with `npm run adm-node -- forging unlock`.
+- **Verification**: the node keeps syncing and forging after restart. No `Failed to undo unconfirmed list` or `Unconfirmed transaction state requires recovery` errors appear in the log.
 
 ### Breaking HTTP API Changes: Client-Side Signing Only
 
@@ -23,7 +29,14 @@ The node no longer accepts passphrases. Every transaction must be signed by the 
 - Unconfirmed delegate registrations no longer write the confirmed `isDelegate`/`username` fields.
 - Expired unconfirmed transactions are undone before they leave the pool, and sync no longer undoes pooled transactions twice, so the `u_*` mirror in `mem_accounts` stays consistent until restart.
 - If a storage failure leaves an unconfirmed write uncertain, the node drains balance processing and exits with a failure status. A restart restores the unconfirmed mirror from the confirmed state.
+- Startup now also resets the unconfirmed vote and multisignature tables (`mem_accounts2u_delegates`, `mem_accounts2u_multisignatures`) to the confirmed ones. Before, pending votes from the last run could stay in the unconfirmed state after a restart.
+- When a transaction in a block fails its unconfirmed apply, the node still applies the block, as earlier versions do, and then resets the unconfirmed state from the confirmed one before it re-applies the pool.
 - A forging delegate leaves pooled transactions that fail verification out of its block, instead of forging a block that its own checks then refuse.
+
+### Documentation and Dependencies
+
+- The Java examples now generate a BIP-39 passphrase and derive keys as ADAMANT does, fix the address and short-recipient encoding, and include test vectors. The previously published example key is public: never send funds to `U608202877917124896` or to the test-vector address.
+- Dependencies are updated within their major versions, including `sodium-native` 5.2.2, `z-schema` 12.8.0 and `express-rate-limit` 8.7.5. `js-nacl` is no longer a dependency.
 
 ## v0.11.1 Patch Release
 
