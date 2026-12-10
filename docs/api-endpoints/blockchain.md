@@ -140,7 +140,7 @@ GET /api/peers/get
   Request:
 
   ```sh
-  GET https://endless.adamant.im/api/peers/get?ip=138.201.152.191&port=36666
+  GET https://endless.adamant.im/api/peers/get?ip=195.26.255.137&port=36666
   ```
 
   Response:
@@ -150,7 +150,7 @@ GET /api/peers/get
     "success": true,
     "nodeTimestamp": 239415353,
     "peer": {
-      "ip": "138.201.152.191",
+      "ip": "195.26.255.137",
       "port": 36666,
       "state": 1,
       "os": "linux5.15.0-86-generic",
