@@ -131,6 +131,16 @@ function fetchNodeJson (apiUrl, endpoint, timeoutMs) {
         chunks.push(chunk);
       });
 
+      response.on('error', function (error) {
+        resolve({
+          ok: false,
+          statusCode: response.statusCode,
+          body: null,
+          payload: null,
+          error: error.message
+        });
+      });
+
       response.on('end', function () {
         const body = Buffer.concat(chunks).toString('utf8');
 

@@ -36,7 +36,7 @@ The localnet manifest is written to `.localnet/manifest.json` and includes node 
 npm run status:localnet
 ```
 
-Reports each managed node's height, loader state, cached and live broadhash consensus, configured delegate counts, and last forging timestamp.
+Reports each managed node's height, loader state, cached and live broadhash consensus, configured delegate counts, and last forging timestamp. If a node's status response is interrupted, its API is reported as unavailable and the report still includes the other nodes.
 
 **Stop nodes:**
 

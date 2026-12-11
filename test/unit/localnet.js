@@ -4,6 +4,7 @@ const { expect } = require('chai');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
 const childProcess = require('child_process');
 const sinon = require('sinon');
 
@@ -289,6 +290,28 @@ describe('localnet scripts', () => {
 
     expect(consensus).to.equal(50);
     expect(localnetStatus.formatConsensus(100, 50)).to.equal('100% (cached 50%)');
+  });
+
+  it('should report an unavailable API when the status response is interrupted', async () => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.write('{"success":', () => response.destroy());
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    let timer;
+    try {
+      const result = await Promise.race([
+        localnetStatus.fetchNodeApiStatus('http://127.0.0.1:' + server.address().port, 1000),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('The interrupted probe did not settle')), 2000);
+        })
+      ]);
+      expect(result).to.include({ ok: false, statusCode: 200, payload: null, error: 'aborted' });
+    } finally {
+      clearTimeout(timer);
+      server.close();
+    }
   });
 
   it('should mark missing localnet processes as stopped', async () => {
