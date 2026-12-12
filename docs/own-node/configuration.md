@@ -351,7 +351,7 @@ Configure peer discovery, HTTP rate limits, outbound verification, and peer-tabl
   "peers": {
     "enabled": true,
     "list": [
-      { "ip": "95.216.114.252", "port": 36666 },
+      { "ip": "159.69.31.136", "port": 36666 },
       { "ip": "169.58.72.175", "port": 36666 },
       { "ip": "46.4.37.157", "port": 36666 }
     ],
