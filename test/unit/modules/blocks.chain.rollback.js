@@ -161,6 +161,18 @@ describe('blocks/chain rollback parent read', () => {
 
   it('publishes the parent tip before the next balance task starts', (done) => {
     let seenTip;
+    let probeDone = false;
+    let rollbackDone = false;
+
+    function finishIfReady () {
+      if (!probeDone || !rollbackDone) {
+        return;
+      }
+
+      expect(seenTip).to.equal('parent');
+      expect(lastBlock.id).to.equal('winner');
+      done();
+    }
 
     chain.deleteBlock = (id, cb) => {
       writes.push('deleteBlock');
@@ -169,9 +181,8 @@ describe('blocks/chain rollback parent read', () => {
         lastBlock = { id: 'winner', height: 8, previousBlock: 'parent', transactions: [] };
         next();
       }, () => {
-        expect(seenTip).to.equal('parent');
-        expect(lastBlock.id).to.equal('winner');
-        done();
+        probeDone = true;
+        finishIfReady();
       });
       setImmediate(cb);
     };
@@ -179,6 +190,39 @@ describe('blocks/chain rollback parent read', () => {
     chain.deleteLastBlock((err, block) => {
       expect(err).to.equal(null);
       expect(block.id).to.equal('parent');
+      rollbackDone = true;
+      finishIfReady();
+    });
+  });
+
+  it('closes the rollback balance batch when the worker throws', (done) => {
+    const batchEnds = [];
+    let batchDepth = 0;
+
+    chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, {
+      beginBalanceBatch: () => {
+        batchDepth += 1;
+      },
+      endBalanceBatch: (emitChanges) => {
+        batchEnds.push(emitChanges);
+        if (batchDepth > 0) {
+          batchDepth -= 1;
+        }
+      }
+    });
+    chain.onBind(bound);
+    lastBlock.transactions = [{ id: 'tx', senderPublicKey: 'sender' }];
+    bound.accounts.getAccount = () => {
+      throw new Error('getAccount failed');
+    };
+
+    chain.deleteLastBlock((err) => {
+      expect(err).to.be.instanceOf(Error);
+      expect(err.message).to.equal('getAccount failed');
+      expect(batchDepth).to.equal(0);
+      expect(batchEnds).to.deep.equal([false]);
+      expect(isActive()).to.equal(false);
+      done();
     });
   });
 

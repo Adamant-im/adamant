@@ -345,6 +345,7 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
   // Mark block application as active while it waits for the lock too, so graceful
   // shutdown and the loader stall watchdog keep waiting for a queued apply.
   var released = false;
+  var balanceBatchStarted = false;
 
   function releaseActive () {
     if (!released) {
@@ -353,12 +354,42 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
     }
   }
 
+  function closeBalanceBatch (emitChanges) {
+    if (!balanceBatchStarted) {
+      return;
+    }
+
+    balanceBatchStarted = false;
+    try {
+      library.clientWs.endBalanceBatch(emitChanges);
+    } catch (batchErr) {
+      library.logger.debug(
+          'ws-client-server',
+          `Unable to finish balance event batch: ${batchErr?.message || batchErr}`,
+          batchErr?.stack
+      );
+    }
+  }
+
+  function markBalanceBatchStarted () {
+    balanceBatchStarted = true;
+  }
+
   modules.blocks.isActive.set(true);
   library.balancesSequence.add(function (sequenceCb) {
-    __private.applyBlock(block, broadcast, sequenceCb, saveBlock, releaseActive);
+    __private.applyBlock(
+        block,
+        broadcast,
+        sequenceCb,
+        saveBlock,
+        releaseActive,
+        closeBalanceBatch,
+        markBalanceBatchStarted
+    );
   }, function (err) {
-    // Release here as well: a synchronous throw skips finalize, and the counter
-    // would otherwise stay raised for the rest of the process.
+    // A synchronous throw skips finalize. Close the batch and release isActive
+    // here so later balance events and shutdown are not blocked.
+    closeBalanceBatch(false);
     releaseActive();
     return setImmediate(cb, err);
   });
@@ -372,9 +403,10 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
  * @param {Function} cb Callback function
  * @param {boolean}  saveBlock Indicator that block needs to be saved to database
  * @param {Function} releaseActive Clears this apply's isActive count once.
+ * @param {Function} closeBalanceBatch Ends this apply's balance batch once.
+ * @param {Function} markBalanceBatchStarted Records that the batch was opened.
  */
-__private.applyBlock = function (block, broadcast, cb, saveBlock, releaseActive) {
-  var balanceBatchStarted = false;
+__private.applyBlock = function (block, broadcast, cb, saveBlock, releaseActive, closeBalanceBatch, markBalanceBatchStarted) {
   if (
     library.clientWs &&
     typeof library.clientWs.beginBalanceBatch === 'function' &&
@@ -382,7 +414,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock, releaseActive)
   ) {
     try {
       library.clientWs.beginBalanceBatch();
-      balanceBatchStarted = true;
+      markBalanceBatchStarted();
     } catch (batchErr) {
       library.logger.debug(
           'ws-client-server',
@@ -561,17 +593,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock, releaseActive)
     }
   }, function (err) {
     function finalize (err) {
-      if (balanceBatchStarted) {
-        try {
-          library.clientWs.endBalanceBatch(!err && Boolean(saveBlock));
-        } catch (batchErr) {
-          library.logger.debug(
-              'ws-client-server',
-              `Unable to finish balance event batch: ${batchErr?.message || batchErr}`,
-              batchErr?.stack
-          );
-        }
-      }
+      closeBalanceBatch(!err && Boolean(saveBlock));
 
       if (
         !err &&
@@ -707,8 +729,26 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, rollbackState, c
   var settled = false;
   var cancelled = false;
   var mutating = false;
+  var balanceBatchStarted = false;
   var waitTimer;
   var cleaningPoll;
+
+  function closeBalanceBatch (emitChanges) {
+    if (!balanceBatchStarted) {
+      return;
+    }
+
+    balanceBatchStarted = false;
+    try {
+      library.clientWs.endBalanceBatch(emitChanges);
+    } catch (batchErr) {
+      library.logger.debug(
+          'ws-client-server',
+          `Unable to finish rollback balance event batch: ${batchErr?.message || batchErr}`,
+          batchErr?.stack
+      );
+    }
+  }
 
   function stopWaiting () {
     if (waitTimer) {
@@ -788,7 +828,6 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, rollbackState, c
 
     // Start the balance batch only after this rollback owns the write path.
     // A cancelled wait must not open or discard another operation's batch.
-    var balanceBatchStarted = false;
     if (
       library.clientWs &&
       typeof library.clientWs.beginBalanceBatch === 'function' &&
@@ -807,18 +846,7 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, rollbackState, c
     }
 
     function finishMutation (err, newLastBlock) {
-      if (balanceBatchStarted) {
-        try {
-          library.clientWs.endBalanceBatch(!err);
-        } catch (batchErr) {
-          library.logger.debug(
-              'ws-client-server',
-              `Unable to finish rollback balance event batch: ${batchErr?.message || batchErr}`,
-              batchErr?.stack
-          );
-        }
-      }
-
+      closeBalanceBatch(!err);
       return setImmediate(cb, err, newLastBlock);
     }
 
@@ -878,6 +906,9 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, rollbackState, c
       });
     });
   }, function (err, newLastBlock) {
+    // A synchronous throw skips finishMutation. Close the batch here so later
+    // balance events are not queued forever.
+    closeBalanceBatch(false);
     finish(err, newLastBlock);
   });
 };

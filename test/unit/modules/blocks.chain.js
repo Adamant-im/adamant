@@ -2,9 +2,9 @@
 
 const { expect } = require('chai');
 
-const Chain = require('../../../../modules/blocks/chain.js');
-const Sequence = require('../../../../helpers/sequence.js');
-const UnconfirmedWriteError = require('../../../../helpers/unconfirmedWriteError.js');
+const Chain = require('../../../modules/blocks/chain.js');
+const Sequence = require('../../../helpers/sequence.js');
+const UnconfirmedWriteError = require('../../../helpers/unconfirmedWriteError.js');
 
 describe('blocks/chain applyBlock serialization', () => {
   let chain;
@@ -12,6 +12,8 @@ describe('blocks/chain applyBlock serialization', () => {
   let events;
   let active;
   let bound;
+  let batchDepth;
+  let batchEnds;
 
   const noop = () => {};
   const logger = { trace: noop, debug: noop, info: noop, log: noop, warn: noop, error: noop };
@@ -19,9 +21,21 @@ describe('blocks/chain applyBlock serialization', () => {
   beforeEach(() => {
     events = [];
     active = false;
+    batchDepth = 0;
+    batchEnds = [];
     balancesSequence = new Sequence({});
 
-    chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, null);
+    chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, {
+      beginBalanceBatch: () => {
+        batchDepth += 1;
+      },
+      endBalanceBatch: (emitChanges) => {
+        batchEnds.push(emitChanges);
+        if (batchDepth > 0) {
+          batchDepth -= 1;
+        }
+      }
+    });
     bound = {
       accounts: {},
       blocks: {
@@ -185,6 +199,8 @@ describe('blocks/chain applyBlock serialization', () => {
       expect(err).to.be.instanceOf(Error);
       expect(err.message).to.equal('undoUnconfirmedList failed');
       expect(active).to.equal(false);
+      expect(batchDepth).to.equal(0);
+      expect(batchEnds).to.deep.equal([false]);
       done();
     }, false);
   });

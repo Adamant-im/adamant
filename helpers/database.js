@@ -348,7 +348,7 @@ function usesNativeDriver () {
  * @return {number|null}
  */
 function parseConnectTimeoutSeconds (value) {
-  if (value == null || value === '') {
+  if (value == null || value === '' || (typeof value === 'string' && value.trim() === '')) {
     return null;
   }
 

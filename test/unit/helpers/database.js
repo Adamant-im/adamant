@@ -125,6 +125,7 @@ describe('helpers/database', () => {
     it('rejects fractional and negative configured timeouts', () => {
       expect(database.nativeConnectTimeoutSeconds({ options: { connect_timeout: 0.5 } }, 2000)).to.equal(2);
       expect(database.nativeConnectTimeoutSeconds({ options: { connect_timeout: -1 } }, 2000)).to.equal(2);
+      expect(database.nativeConnectTimeoutSeconds({ options: { connect_timeout: '   ' } }, 2000)).to.equal(2);
     });
 
     it('keeps an explicit zero pool timeout instead of PGCONNECT_TIMEOUT', () => {
