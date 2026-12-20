@@ -341,32 +341,57 @@ function usesNativeDriver () {
 }
 
 /**
+ * Parses a libpq connect timeout in whole seconds.
+ * Fractional and negative values are rejected because libpq refuses them or
+ * treats a negative value as no deadline.
+ * @param {*} value
+ * @return {number|null}
+ */
+function parseConnectTimeoutSeconds (value) {
+  if (value == null || value === '') {
+    return null;
+  }
+
+  var parsed = Number(value);
+
+  if (Number.isInteger(parsed) && parsed >= 0) {
+    return parsed;
+  }
+
+  return null;
+}
+
+/**
  * Seconds libpq should wait for a native connect.
  * `pg` ignores `config.connect_timeout` and derives the value from
  * `connectionTimeoutMillis`, so the pool timeout cannot be the source while
  * `protectNativeConnect` temporarily sets that option to 0.
+ * An explicit pool timeout of 0 disables the deadline and must not fall
+ * through to `PGCONNECT_TIMEOUT`.
  * @param {object} pool
  * @param {number} savedTimeout - Pool checkout timeout in milliseconds.
  * @return {number}
  */
 function nativeConnectTimeoutSeconds (pool, savedTimeout) {
-  var configured = pool && pool.options ? pool.options.connect_timeout : null;
+  var configured = parseConnectTimeoutSeconds(
+      pool && pool.options ? pool.options.connect_timeout : null
+  );
 
-  if (configured != null && configured !== '') {
-    var parsed = Number(configured);
-
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
+  if (configured != null) {
+    return configured;
   }
 
   if (savedTimeout > 0) {
     return Math.max(1, Math.floor(savedTimeout / 1000));
   }
 
-  var envTimeout = Number(process.env.PGCONNECT_TIMEOUT);
+  if (savedTimeout === 0) {
+    return 0;
+  }
 
-  return Number.isFinite(envTimeout) ? envTimeout : 0;
+  var envTimeout = parseConnectTimeoutSeconds(process.env.PGCONNECT_TIMEOUT);
+
+  return envTimeout == null ? 0 : envTimeout;
 }
 
 /**
@@ -405,6 +430,7 @@ function protectNativeConnect (pool) {
       return client;
     };
     pool.Client.prototype = OriginalClient.prototype;
+    Object.setPrototypeOf(pool.Client, OriginalClient);
   }
 
   pool.newClient = function (pendingItem) {
@@ -529,3 +555,4 @@ module.exports.preparePoolConfig = preparePoolConfig;
 module.exports.enableQueryTimeout = enableQueryTimeout;
 module.exports.usesNativeDriver = usesNativeDriver;
 module.exports.protectNativeConnect = protectNativeConnect;
+module.exports.nativeConnectTimeoutSeconds = nativeConnectTimeoutSeconds;

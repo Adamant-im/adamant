@@ -150,6 +150,10 @@ Utils.prototype.loadBlockById = function (id, cb) {
 
       return finish(null, blocks[0]);
     }).catch(function (err) {
+      if (settled) {
+        return;
+      }
+
       library.logger.error('blocks', `Failed to load block ${id}: ${err?.message || err}`, err && err.stack);
       return finish('Blocks#loadBlockById error');
     });

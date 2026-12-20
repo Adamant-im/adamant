@@ -111,6 +111,47 @@ describe('helpers/database', () => {
     });
   });
 
+  describe('nativeConnectTimeoutSeconds()', () => {
+    const previousEnv = process.env.PGCONNECT_TIMEOUT;
+
+    afterEach(() => {
+      if (previousEnv == null) {
+        delete process.env.PGCONNECT_TIMEOUT;
+      } else {
+        process.env.PGCONNECT_TIMEOUT = previousEnv;
+      }
+    });
+
+    it('rejects fractional and negative configured timeouts', () => {
+      expect(database.nativeConnectTimeoutSeconds({ options: { connect_timeout: 0.5 } }, 2000)).to.equal(2);
+      expect(database.nativeConnectTimeoutSeconds({ options: { connect_timeout: -1 } }, 2000)).to.equal(2);
+    });
+
+    it('keeps an explicit zero pool timeout instead of PGCONNECT_TIMEOUT', () => {
+      process.env.PGCONNECT_TIMEOUT = '30';
+
+      expect(database.nativeConnectTimeoutSeconds({ options: {} }, 0)).to.equal(0);
+    });
+  });
+
+  describe('protectNativeConnect()', () => {
+    it('keeps static Client properties on the wrapped constructor', () => {
+      function OriginalClient () {}
+      OriginalClient.Query = function Query () {};
+      OriginalClient.prototype = {};
+
+      const pool = {
+        options: {},
+        Client: OriginalClient,
+        newClient: function () {}
+      };
+
+      database.protectNativeConnect(pool);
+
+      expect(pool.Client.Query).to.equal(OriginalClient.Query);
+    });
+  });
+
   describe('enableQueryTimeout()', () => {
     it('sets the timeout on the pool and on clients already checked out for migrations', () => {
       const client = { connectionParameters: {} };
@@ -511,11 +552,20 @@ describe('native connection timeout', function () {
       const started = Date.now();
 
       database.protectNativeConnect(db.$pool);
+      const createdClients = [];
+      const ProtectedClient = db.$pool.Client;
+      db.$pool.Client = function (options) {
+        const client = new ProtectedClient(options);
+        createdClients.push(client);
+        return client;
+      };
+      db.$pool.Client.prototype = ProtectedClient.prototype;
+      Object.setPrototypeOf(db.$pool.Client, ProtectedClient);
+
       db.query('SELECT 1').then(function () {
         done(new Error('blackhole connect unexpectedly succeeded'));
       }).catch(function (err) {
         const elapsed = Date.now() - started;
-        const client = db.$pool._clients[0];
 
         sockets.forEach(function (socket) {
           socket.destroy();
@@ -526,9 +576,8 @@ describe('native connection timeout', function () {
             expect(err).to.be.instanceOf(Error);
             expect(elapsed).to.be.at.least(1500);
             expect(elapsed).to.be.lessThan(6000);
-            if (client && client.connectionParameters) {
-              expect(client.connectionParameters.connect_timeout).to.equal(2);
-            }
+            expect(createdClients).to.have.lengthOf(1);
+            expect(createdClients[0].connectionParameters.connect_timeout).to.equal(2);
             done();
           } catch (assertErr) {
             done(assertErr);

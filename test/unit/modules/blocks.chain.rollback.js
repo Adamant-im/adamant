@@ -47,7 +47,10 @@ describe('blocks/chain rollback parent read', () => {
     balancesSequence = new Sequence({});
     parentRead = (id, cb) => setImmediate(cb, null, { id: id, height: 7, transactions: [] });
 
-    chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, null);
+    chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, {
+      beginBalanceBatch: noop,
+      endBalanceBatch: noop
+    });
     bound = {
       accounts: {
         getAccount: (filter, cb) => setImmediate(cb, null, {})
@@ -159,16 +162,56 @@ describe('blocks/chain rollback parent read', () => {
   it('publishes the parent tip before the next balance task starts', (done) => {
     let seenTip;
 
+    chain.deleteBlock = (id, cb) => {
+      writes.push('deleteBlock');
+      balancesSequence.add((next) => {
+        seenTip = lastBlock.id;
+        lastBlock = { id: 'winner', height: 8, previousBlock: 'parent', transactions: [] };
+        next();
+      }, () => {
+        expect(seenTip).to.equal('parent');
+        expect(lastBlock.id).to.equal('winner');
+        done();
+      });
+      setImmediate(cb);
+    };
+
     chain.deleteLastBlock((err, block) => {
       expect(err).to.equal(null);
       expect(block.id).to.equal('parent');
-      balancesSequence.add((cb) => {
-        seenTip = lastBlock.id;
-        cb();
-      }, () => {
-        expect(seenTip).to.equal('parent');
-        done();
-      });
+    });
+  });
+
+  it('does not discard another balance batch when a waiting rollback is cancelled', (done) => {
+    let release;
+    const batchEnds = [];
+
+    chain = new Chain(logger, {}, {}, {}, { block: {} }, { message: noop }, balancesSequence, {
+      beginBalanceBatch: noop,
+      endBalanceBatch: (emitChanges) => {
+        batchEnds.push(emitChanges);
+      }
+    });
+    chain.onBind(bound);
+    chain.deleteBlock = (id, cb) => {
+      writes.push('deleteBlock');
+      setImmediate(cb);
+    };
+
+    balancesSequence.add((cb) => {
+      release = cb;
+    });
+
+    chain.deleteLastBlock((err) => {
+      expect(err).to.equal('Cleaning up');
+      expect(batchEnds).to.deep.equal([]);
+      expect(writes).to.deep.equal([]);
+      release();
+      done();
+    });
+
+    setImmediate(() => {
+      cleaning = true;
     });
   });
 

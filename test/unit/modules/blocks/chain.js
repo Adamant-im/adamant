@@ -176,6 +176,19 @@ describe('blocks/chain applyBlock serialization', () => {
     }, false);
   });
 
+  it('should release isActive when applyBlock throws before finalize', (done) => {
+    bound.transactions.undoUnconfirmedList = () => {
+      throw new Error('undoUnconfirmedList failed');
+    };
+
+    chain.applyBlock({ id: '6', height: 7, transactions: [] }, false, (err) => {
+      expect(err).to.be.instanceOf(Error);
+      expect(err.message).to.equal('undoUnconfirmedList failed');
+      expect(active).to.equal(false);
+      done();
+    }, false);
+  });
+
   it('should clear the activity flag when a sequence closes with a block queued', (done) => {
     const error = new UnconfirmedWriteError('Write outcome unavailable');
     balancesSequence.add((cb) => {

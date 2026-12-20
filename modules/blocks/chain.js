@@ -344,17 +344,22 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
   // in balancesSequence; popLastBlock uses the same sequence for the reverse path.
   // Mark block application as active while it waits for the lock too, so graceful
   // shutdown and the loader stall watchdog keep waiting for a queued apply.
-  var workerStarted = false;
+  var released = false;
+
+  function releaseActive () {
+    if (!released) {
+      released = true;
+      modules.blocks.isActive.set(false);
+    }
+  }
 
   modules.blocks.isActive.set(true);
   library.balancesSequence.add(function (sequenceCb) {
-    workerStarted = true;
-    __private.applyBlock(block, broadcast, sequenceCb, saveBlock);
+    __private.applyBlock(block, broadcast, sequenceCb, saveBlock, releaseActive);
   }, function (err) {
-    if (!workerStarted) {
-      // The worker never started, so it could not clear this flag.
-      modules.blocks.isActive.set(false);
-    }
+    // Release here as well: a synchronous throw skips finalize, and the counter
+    // would otherwise stay raised for the rest of the process.
+    releaseActive();
     return setImmediate(cb, err);
   });
 };
@@ -366,8 +371,9 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
  * @param {boolean}  broadcast Indicator that block needs to be broadcasted
  * @param {Function} cb Callback function
  * @param {boolean}  saveBlock Indicator that block needs to be saved to database
+ * @param {Function} releaseActive Clears this apply's isActive count once.
  */
-__private.applyBlock = function (block, broadcast, cb, saveBlock) {
+__private.applyBlock = function (block, broadcast, cb, saveBlock, releaseActive) {
   var balanceBatchStarted = false;
   if (
     library.clientWs &&
@@ -585,7 +591,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
       }
 
       // Allow shutdown, database writes are finished.
-      modules.blocks.isActive.set(false);
+      releaseActive();
 
       // Nullify large objects.
       // Prevents memory leak during synchronization.
@@ -666,13 +672,14 @@ __private.clearRollbackWatch = function (state) {
 };
 
 /**
+ * @param {object} state - Rollback that owns the watchdog.
  * @param {string} phase - `reading`, `waiting`, or `mutating`.
  * @return {void}
  */
-__private.setRollbackPhase = function (phase) {
-  if (__private.rollbackWatch && __private.rollbackWatch.phase !== phase) {
-    __private.rollbackWatch.phase = phase;
-    __private.rollbackWatch.phaseStartedAt = Date.now();
+__private.setRollbackPhase = function (state, phase) {
+  if (__private.rollbackWatch === state && state.phase !== phase) {
+    state.phase = phase;
+    state.phaseStartedAt = Date.now();
   }
 };
 
@@ -685,16 +692,17 @@ __private.setRollbackPhase = function (phase) {
  * @method popLastBlock
  * @param {block} oldLastBlock - Tip being removed.
  * @param {block} previousBlock - Parent that becomes the new tip.
+ * @param {object} rollbackState - Watchdog state for this rollback.
  * @param {Function} cb Callback function
  * @return {Function} cb Callback function from params (through setImmediate)
  * @return {object}   cb.err Error
  * @return {object}   cb.obj New last block
  */
-__private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
+__private.popLastBlock = function (oldLastBlock, previousBlock, rollbackState, cb) {
   // The parent was already loaded. Keep balance serialization for the writes.
   // Waiting has written nothing yet, so shutdown or a wait deadline can cancel it.
   modules.blocks.isActive.set(true);
-  __private.setRollbackPhase('waiting');
+  __private.setRollbackPhase(rollbackState, 'waiting');
 
   var settled = false;
   var cancelled = false;
@@ -776,7 +784,43 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
 
     mutating = true;
     stopWaiting();
-    __private.setRollbackPhase('mutating');
+    __private.setRollbackPhase(rollbackState, 'mutating');
+
+    // Start the balance batch only after this rollback owns the write path.
+    // A cancelled wait must not open or discard another operation's batch.
+    var balanceBatchStarted = false;
+    if (
+      library.clientWs &&
+      typeof library.clientWs.beginBalanceBatch === 'function' &&
+      typeof library.clientWs.endBalanceBatch === 'function'
+    ) {
+      try {
+        library.clientWs.beginBalanceBatch();
+        balanceBatchStarted = true;
+      } catch (batchErr) {
+        library.logger.debug(
+            'ws-client-server',
+            `Unable to begin rollback balance event batch: ${batchErr?.message || batchErr}`,
+            batchErr?.stack
+        );
+      }
+    }
+
+    function finishMutation (err, newLastBlock) {
+      if (balanceBatchStarted) {
+        try {
+          library.clientWs.endBalanceBatch(!err);
+        } catch (batchErr) {
+          library.logger.debug(
+              'ws-client-server',
+              `Unable to finish rollback balance event batch: ${batchErr?.message || batchErr}`,
+              batchErr?.stack
+          );
+        }
+      }
+
+      return setImmediate(cb, err, newLastBlock);
+    }
 
     // Reverse order of transactions in last blocks...
     async.eachSeries((oldLastBlock.transactions || []).slice().reverse(), function (transaction, cb) {
@@ -829,7 +873,7 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
 
           // Publish the parent before this worker releases balancesSequence.
           modules.blocks.lastBlock.set(previousBlock);
-          return setImmediate(cb, null, previousBlock);
+          return finishMutation(null, previousBlock);
         });
       });
     });
@@ -912,44 +956,14 @@ Chain.prototype.deleteLastBlock = function (cb) {
  * @return {void}
  */
 __private.deleteLoadedTip = function (lastBlock, previousBlock, rollbackState, cb) {
-  var balanceBatchStarted = false;
-  if (
-    library.clientWs &&
-    typeof library.clientWs.beginBalanceBatch === 'function' &&
-    typeof library.clientWs.endBalanceBatch === 'function'
-  ) {
-    try {
-      library.clientWs.beginBalanceBatch();
-      balanceBatchStarted = true;
-    } catch (batchErr) {
-      library.logger.debug(
-          'ws-client-server',
-          `Unable to begin rollback balance event batch: ${batchErr?.message || batchErr}`,
-          batchErr?.stack
-      );
-    }
-  }
-
   // Delete last block, replace last block with previous block, undo things
-  __private.popLastBlock(lastBlock, previousBlock, function (err, newLastBlock) {
-    if (balanceBatchStarted) {
-      try {
-        library.clientWs.endBalanceBatch(!err);
-      } catch (batchErr) {
-        library.logger.debug(
-            'ws-client-server',
-            `Unable to finish rollback balance event batch: ${batchErr?.message || batchErr}`,
-            batchErr?.stack
-        );
-      }
-    }
-
+  __private.popLastBlock(lastBlock, previousBlock, rollbackState, function (err, newLastBlock) {
     if (err) {
       library.logger.error('blocks', 'An error occurred while deleting last block', lastBlock);
     } else {
-      // The worker already published the parent. Keep the in-memory tip aligned
-      // if a later step still returns the replacement block.
-      lastBlock = modules.blocks.lastBlock.set(newLastBlock);
+      // The worker already published the parent. Do not write lastBlock again:
+      // balancesSequence may already have applied a newer tip.
+      lastBlock = newLastBlock;
     }
     modules.blocks.isActive.set(false);
     __private.clearRollbackWatch(rollbackState);
