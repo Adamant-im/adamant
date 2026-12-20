@@ -4,11 +4,39 @@ const { expect } = require('chai');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
 const childProcess = require('child_process');
 const sinon = require('sinon');
 
 const localnet = require('../../scripts/localnet/localnet.js');
 const localnetStatus = require('../../scripts/localnet/status.js');
+
+function listenLocal (server) {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+}
+
+function closeLocal (server) {
+  if (typeof server.closeAllConnections === 'function') {
+    server.closeAllConnections();
+  }
+
+  return new Promise((resolve, reject) => {
+    server.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+
+      resolve();
+    });
+  });
+}
+
+function localApiUrl (server) {
+  return 'http://127.0.0.1:' + server.address().port;
+}
 
 describe('localnet scripts', () => {
   let tempDir;
@@ -289,6 +317,135 @@ describe('localnet scripts', () => {
 
     expect(consensus).to.equal(50);
     expect(localnetStatus.formatConsensus(100, 50)).to.equal('100% (cached 50%)');
+  });
+
+  it('should report an unavailable API when the status response is interrupted', async () => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.write('{"success":', () => response.destroy());
+    });
+
+    await listenLocal(server);
+    let timer;
+    try {
+      const result = await Promise.race([
+        localnetStatus.fetchNodeApiStatus(localApiUrl(server), 1000),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('The interrupted probe did not settle')), 2000);
+        })
+      ]);
+      expect(result).to.include({ ok: false, statusCode: 200, payload: null, error: 'aborted' });
+    } finally {
+      clearTimeout(timer);
+      await closeLocal(server);
+    }
+  });
+
+  it('should keep the timeout error when a status response stalls after headers', async () => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.write('{"success":');
+    });
+
+    await listenLocal(server);
+    try {
+      const result = await localnetStatus.fetchNodeApiStatus(localApiUrl(server), 200);
+      expect(result).to.include({
+        ok: false,
+        statusCode: null,
+        payload: null,
+        error: 'Request timed out after 200 ms'
+      });
+    } finally {
+      await closeLocal(server);
+    }
+  });
+
+  it('should finish the localnet report when one node interrupts its API response', async () => {
+    const healthyServer = http.createServer((request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+
+      if (request.url.indexOf('/api/peers') === 0) {
+        response.end(JSON.stringify({
+          success: true,
+          peers: []
+        }));
+        return;
+      }
+
+      response.end(JSON.stringify({
+        success: true,
+        node: {
+          loader: {
+            loaded: true,
+            syncing: false,
+            consensus: 100
+          },
+          network: {
+            height: 7,
+            nethash: 'nethash-value',
+            broadhash: 'broadhash-value'
+          }
+        }
+      }));
+    });
+    const interruptedServer = http.createServer((request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.write('{"success":', () => response.destroy());
+    });
+
+    await listenLocal(healthyServer);
+    await listenLocal(interruptedServer);
+
+    const options = localnet.normalizeOptions({
+      cwd: tempDir,
+      runtimeDir: '.localnet-test',
+      logsDir: 'logs-localnet-test'
+    });
+    const manifestPath = localnet.getManifestPath(options);
+
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      status: 'running',
+      nodes: [
+        {
+          id: 'node-1',
+          apiUrl: localApiUrl(healthyServer)
+        },
+        {
+          id: 'node-2',
+          apiUrl: localApiUrl(interruptedServer)
+        }
+      ]
+    }, null, 2));
+
+    let timer;
+    try {
+      const status = await Promise.race([
+        localnetStatus.getLocalnetStatus({
+          cwd: tempDir,
+          runtimeDir: '.localnet-test',
+          logsDir: 'logs-localnet-test',
+          timeoutMs: 1000
+        }),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('The localnet status report did not settle')), 2000);
+        })
+      ]);
+      const report = localnetStatus.formatStatusReport(status);
+
+      expect(status.summary.apiReachable).to.equal(1);
+      expect(status.nodes[0].api.ok).to.be.true;
+      expect(status.nodes[1].api).to.include({ ok: false, error: 'aborted' });
+      expect(report).to.include('node-1:');
+      expect(report).to.include('api ok');
+      expect(report).to.include('node-2:');
+      expect(report).to.include('api unavailable: aborted');
+    } finally {
+      clearTimeout(timer);
+      await closeLocal(healthyServer);
+      await closeLocal(interruptedServer);
+    }
   });
 
   it('should mark missing localnet processes as stopped', async () => {

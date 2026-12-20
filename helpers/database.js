@@ -173,6 +173,12 @@ function Migrator (pgp, db, logger) {
 // Fail a new TCP connect that never completes instead of occupying a pool slot
 // until the process is restarted. libpq derives connect_timeout from this value
 // in whole seconds, so it must stay at least one second.
+//
+// The native driver must not receive this value as pg-pool connectionTimeoutMillis.
+// pg-pool calls client.end() when that timer fires during connect. A native connect
+// that then succeeds throws "Must be connected to start reader" before the waiting
+// query's callback runs, which permanently stops jobs that reschedule only after
+// the query settles. libpq enforces the same limit through connect_timeout.
 var CONNECTION_TIMEOUT_MS = 10000;
 
 // TCP keepalive for the pure JavaScript driver. pg-native uses libpq, which does
@@ -298,7 +304,18 @@ function preparePoolConfig (config) {
     poolConfig.idleTimeoutMillis = poolConfig.poolIdleTimeout;
   }
 
-  if (poolConfig.connectionTimeoutMillis == null) {
+  var requestedConnectMs = poolConfig.connectionTimeoutMillis == null ?
+    CONNECTION_TIMEOUT_MS :
+    poolConfig.connectionTimeoutMillis;
+
+  if (usesNativeDriver()) {
+    // Keep pg-pool's checkout timeout. newClient is patched so this timer does
+    // not close a native client that is still connecting.
+    poolConfig.connectionTimeoutMillis = requestedConnectMs > 0 ? requestedConnectMs : 0;
+    if (poolConfig.connect_timeout == null && requestedConnectMs > 0) {
+      poolConfig.connect_timeout = Math.max(1, Math.floor(requestedConnectMs / 1000));
+    }
+  } else if (poolConfig.connectionTimeoutMillis == null) {
     poolConfig.connectionTimeoutMillis = CONNECTION_TIMEOUT_MS;
   }
 
@@ -313,6 +330,123 @@ function preparePoolConfig (config) {
   delete poolConfig.query_timeout;
 
   return poolConfig;
+}
+
+/**
+ * True when pg-promise is configured to use the native libpq driver.
+ * @return {boolean}
+ */
+function usesNativeDriver () {
+  return process.env.PG_NATIVE !== 'false';
+}
+
+/**
+ * Parses a libpq connect timeout in whole seconds.
+ * Fractional and negative values are rejected because libpq refuses them or
+ * treats a negative value as no deadline.
+ * @param {*} value
+ * @return {number|null}
+ */
+function parseConnectTimeoutSeconds (value) {
+  if (value == null || value === '' || (typeof value === 'string' && value.trim() === '')) {
+    return null;
+  }
+
+  var parsed = Number(value);
+
+  if (Number.isInteger(parsed) && parsed >= 0) {
+    return parsed;
+  }
+
+  return null;
+}
+
+/**
+ * Seconds libpq should wait for a native connect.
+ * `pg` ignores `config.connect_timeout` and derives the value from
+ * `connectionTimeoutMillis`, so the pool timeout cannot be the source while
+ * `protectNativeConnect` temporarily sets that option to 0.
+ * An explicit pool timeout of 0 disables the deadline and must not fall
+ * through to `PGCONNECT_TIMEOUT`.
+ * @param {object} pool
+ * @param {number} savedTimeout - Pool checkout timeout in milliseconds.
+ * @return {number}
+ */
+function nativeConnectTimeoutSeconds (pool, savedTimeout) {
+  var configured = parseConnectTimeoutSeconds(
+      pool && pool.options ? pool.options.connect_timeout : null
+  );
+
+  if (configured != null) {
+    return configured;
+  }
+
+  if (savedTimeout > 0) {
+    return Math.max(1, Math.floor(savedTimeout / 1000));
+  }
+
+  if (savedTimeout === 0) {
+    return 0;
+  }
+
+  var envTimeout = parseConnectTimeoutSeconds(process.env.PGCONNECT_TIMEOUT);
+
+  return envTimeout == null ? 0 : envTimeout;
+}
+
+/**
+ * Stops pg-pool from ending a native client that is still connecting.
+ * Checkout of an idle or busy client still uses connectionTimeoutMillis.
+ * Each new client gets the libpq connect deadline explicitly, because
+ * zeroing connectionTimeoutMillis would otherwise make `pg` emit
+ * `connect_timeout=0` and disable the deadline.
+ * @param {object} pool
+ * @return {void}
+ */
+function protectNativeConnect (pool) {
+  if (!pool || typeof pool.newClient !== 'function' || pool.__adamantNativeConnectProtected) {
+    return;
+  }
+
+  var originalNewClient = pool.newClient;
+  var OriginalClient = pool.Client;
+
+  if (typeof OriginalClient === 'function') {
+    pool.Client = function (options) {
+      var client = new OriginalClient(options);
+      var connectTimeout = pool.__adamantNativeConnectTimeout;
+
+      if (connectTimeout == null) {
+        connectTimeout = nativeConnectTimeoutSeconds(
+            pool,
+            pool.options && pool.options.connectionTimeoutMillis
+        );
+      }
+
+      if (client && client.connectionParameters) {
+        client.connectionParameters.connect_timeout = connectTimeout;
+      }
+
+      return client;
+    };
+    pool.Client.prototype = OriginalClient.prototype;
+    Object.setPrototypeOf(pool.Client, OriginalClient);
+  }
+
+  pool.newClient = function (pendingItem) {
+    var savedTimeout = this.options.connectionTimeoutMillis;
+
+    this.__adamantNativeConnectTimeout = nativeConnectTimeoutSeconds(this, savedTimeout);
+    this.options.connectionTimeoutMillis = 0;
+
+    try {
+      return originalNewClient.call(this, pendingItem);
+    } finally {
+      this.options.connectionTimeoutMillis = savedTimeout;
+      this.__adamantNativeConnectTimeout = null;
+    }
+  };
+  pool.__adamantNativeConnectProtected = true;
 }
 
 /**
@@ -382,6 +516,10 @@ module.exports.connect = function (config, logger, cb) {
   var poolConfig = preparePoolConfig(config);
   var db = pgp(poolConfig);
 
+  if (usesNativeDriver()) {
+    protectNativeConnect(db.$pool);
+  }
+
   // pg-promise already listens so an idle-client error is not an uncaught
   // exception. This listener records the drop; the pool has removed the client
   // before the event, and the next checkout opens a new connection.
@@ -415,3 +553,6 @@ module.exports.isLostConnectionError = isLostConnectionError;
 module.exports.markLostClient = markLostClient;
 module.exports.preparePoolConfig = preparePoolConfig;
 module.exports.enableQueryTimeout = enableQueryTimeout;
+module.exports.usesNativeDriver = usesNativeDriver;
+module.exports.protectNativeConnect = protectNativeConnect;
+module.exports.nativeConnectTimeoutSeconds = nativeConnectTimeoutSeconds;

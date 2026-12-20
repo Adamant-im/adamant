@@ -4,7 +4,7 @@ set -eu
 
 unavailable()
 {
-    printf '%s\n' '{"state":"unavailable","encrypted":0,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0}'
+    printf '%s\n' '{"state":"unavailable","encrypted":0,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0,"lastForgeCompletedAt":null,"forgeIterationStartedAt":null}'
 }
 
 if [ "$#" -ne 1 ]; then

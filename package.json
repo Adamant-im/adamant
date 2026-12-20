@@ -1,6 +1,6 @@
 {
   "name": "adamant",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "ADAMANT Blockchain Node",
   "private": true,
   "allowScripts": {
@@ -107,9 +107,18 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.13"
     },
     "bn.js": "4.12.5",
+    "cross-spawn": "7.1.2",
+    "archiver-utils": {
+      "glob": "14.0.6"
+    },
+    "engine.io": "6.6.13",
+    "eslint": {
+      "minimatch": "11.0.13"
+    },
+    "glob": "14.0.6",
     "grunt-contrib-obfuscator": {
       "javascript-obfuscator": "^4.0.0"
     },
@@ -121,7 +130,7 @@
     },
     "mocha": {
       "glob": "14.0.6",
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.13"
     },
     "serialize-javascript": "7.1.4",
     "ws": "8.23.0"

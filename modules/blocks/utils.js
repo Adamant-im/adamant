@@ -7,6 +7,10 @@ var transactionTypes = require('../../helpers/transactionTypes.js');
 
 var modules, library, self, __private = {};
 
+// Dedicated rollback parent lookup. Public and peer reads use dbSequence and
+// must not be able to hold this query. A late completion is ignored.
+var PARENT_READ_TIMEOUT_MS = 30000;
+
 /**
  * Initializes library.
  * @memberof module:blocks
@@ -92,6 +96,71 @@ Utils.prototype.readDbRows = function (rows) {
   });
 
   return blocks;
+};
+
+/**
+ * Loads one full block by id outside dbSequence.
+ * The callback runs once. A timeout, error, or missing row stops before any write.
+ * A response that arrives after the callback has already run is ignored.
+ * @param {string} id - Block id.
+ * @param {Function} cb - Callback `(err, block)`.
+ * @return {void}
+ */
+Utils.prototype.loadBlockById = function (id, cb) {
+  var settled = false;
+  var timer = setTimeout(function () {
+    finish('Parent block read timed out');
+  }, PARENT_READ_TIMEOUT_MS);
+
+  if (timer.unref) {
+    timer.unref();
+  }
+
+  /**
+   * Completes the parent read once.
+   * @param {string|Error|null} err
+   * @param {object} [block]
+   * @return {void}
+   */
+  function finish (err, block) {
+    if (settled) {
+      return;
+    }
+
+    settled = true;
+    clearTimeout(timer);
+    return setImmediate(cb, err, block);
+  }
+
+  if (!id) {
+    return finish('previousBlock is null');
+  }
+
+  try {
+    library.db.query(sql.loadBlocksData({ id: id }), { id: id }).then(function (rows) {
+      if (settled) {
+        return;
+      }
+
+      var blocks = self.readDbRows(rows || []);
+
+      if (!blocks.length) {
+        return finish('previousBlock is null');
+      }
+
+      return finish(null, blocks[0]);
+    }).catch(function (err) {
+      if (settled) {
+        return;
+      }
+
+      library.logger.error('blocks', `Failed to load block ${id}: ${err?.message || err}`, err && err.stack);
+      return finish('Blocks#loadBlockById error');
+    });
+  } catch (err) {
+    library.logger.error('blocks', `Failed to load block ${id}: ${err?.message || err}`, err && err.stack);
+    return finish('Blocks#loadBlockById error');
+  }
 };
 
 /**
@@ -400,3 +469,4 @@ Utils.prototype.onBind = function (scope) {
 };
 
 module.exports = Utils;
+module.exports.PARENT_READ_TIMEOUT_MS = PARENT_READ_TIMEOUT_MS;

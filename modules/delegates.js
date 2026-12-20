@@ -25,6 +25,10 @@ var modules, library, self, __private = {};
 __private.assetTypes = {};
 __private.loaded = false;
 __private.blockReward = new BlockReward();
+__private.lastForgeCompletedAt = null;
+__private.forgeIterationStartedAt = null;
+__private.forgeWatchdog = null;
+var FORGE_STALL_LOG_MS = 15000;
 __private.keypairs = {};
 __private.forgingSummaryLogged = false;
 __private.encryptedEntries = [];
@@ -517,6 +521,8 @@ __private.forgingStatusSnapshot = function () {
     invalidEncryptedDelegates: __private.invalidEncryptedDelegateCount,
     plaintextDelegates: __private.plaintextDelegateCount,
     loadedKeypairs: loadedKeys.length,
+    lastForgeCompletedAt: __private.lastForgeCompletedAt,
+    forgeIterationStartedAt: __private.forgeIterationStartedAt,
     delegates: delegates
   };
 };
@@ -1329,6 +1335,7 @@ Delegates.prototype.onBlockchainReady = function () {
     });
 
     function nextForge (cb) {
+      __private.forgeIterationStartedAt = Date.now();
       async.series([
         function (seriesCb) {
           __private.forge(function (forgeErr) {
@@ -1341,12 +1348,58 @@ Delegates.prototype.onBlockchainReady = function () {
         },
         modules.transactions.fillPool
       ], function () {
+        __private.lastForgeCompletedAt = Date.now();
+        __private.forgeIterationStartedAt = null;
         return setImmediate(cb);
       });
     }
 
     jobsQueue.register('delegatesNextForge', nextForge, 1000);
+    if (!__private.shuttingDown) {
+      __private.startForgeWatchdog();
+    }
   });
+};
+
+/**
+ * Logs when the forging loop has not finished an iteration.
+ * Does not start another iteration while the current one may still be running.
+ * @private
+ */
+__private.startForgeWatchdog = function () {
+  if (__private.forgeWatchdog) {
+    return;
+  }
+
+  __private.forgeWatchdog = setInterval(function () {
+    if (!__private.forgingReady || __private.shuttingDown) {
+      return;
+    }
+
+    if (modules.loader && typeof modules.loader.syncing === 'function' && modules.loader.syncing()) {
+      return;
+    }
+
+    var now = Date.now();
+    var startedAt = __private.forgeIterationStartedAt;
+    var completedAt = __private.lastForgeCompletedAt;
+    var stalledSince = startedAt || completedAt;
+
+    if (!stalledSince || now - stalledSince < FORGE_STALL_LOG_MS) {
+      return;
+    }
+
+    library.logger.error('delegates', 'Forging loop has not completed an iteration', {
+      startedAt: startedAt,
+      lastCompletedAt: completedAt,
+      elapsedMs: now - stalledSince,
+      running: !!startedAt
+    });
+  }, FORGE_STALL_LOG_MS);
+
+  if (__private.forgeWatchdog.unref) {
+    __private.forgeWatchdog.unref();
+  }
 };
 
 /**
@@ -1358,6 +1411,11 @@ Delegates.prototype.cleanup = function (cb) {
   __private.loaded = false;
   __private.forgingReady = false;
   __private.shuttingDown = true;
+
+  if (__private.forgeWatchdog) {
+    clearInterval(__private.forgeWatchdog);
+    __private.forgeWatchdog = null;
+  }
 
   function clearAndFinish () {
     __private.requestEncryptedKeyCleanup(function () {

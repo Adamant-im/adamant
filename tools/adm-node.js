@@ -251,7 +251,8 @@ function printStatus (status) {
     'Encrypted delegates in config: ' + (status.encryptedDelegates || 0),
     'Invalid encrypted delegates in config: ' + (status.invalidEncryptedDelegates || 0),
     'Plaintext delegates in config: ' + (status.plaintextDelegates || 0),
-    'Loaded keypairs: ' + (status.loadedKeypairs || 0)
+    'Loaded keypairs: ' + (status.loadedKeypairs || 0),
+    'Last forge iteration: ' + (status.lastForgeCompletedAt ? new Date(status.lastForgeCompletedAt).toISOString() : 'none')
   ];
 
   (status.delegates || []).forEach(function (delegate) {
@@ -279,7 +280,9 @@ function printJsonStatus (status) {
     encryptedLoaded: status.encryptedDelegatesLoaded || 0,
     plaintext: status.plaintextDelegates || 0,
     invalidEncrypted: status.invalidEncryptedDelegates || 0,
-    loadedKeypairs: status.loadedKeypairs || 0
+    loadedKeypairs: status.loadedKeypairs || 0,
+    lastForgeCompletedAt: status.lastForgeCompletedAt || null,
+    forgeIterationStartedAt: status.forgeIterationStartedAt || null
   }) + '\n');
 }
 
