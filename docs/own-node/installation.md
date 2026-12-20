@@ -124,7 +124,7 @@ npm ci
 ```
 
 ::: info npm `allowScripts` policy
-npm 11.19 and newer blocks dependency install scripts unless listed in `package.json` `allowScripts`. ADAMANT Node allows only the reviewed native PostgreSQL addon (`libpq@1.11.0`) and denies `javascript-obfuscator`. Leave `allowScripts` unchanged. See [Testing & Live Scenarios — Native PostgreSQL driver](./testing.md#native-postgresql-driver) if you need to rebuild `libpq` after changing Node.js versions.
+npm 11.19 and newer blocks dependency install scripts unless listed in `package.json` `allowScripts`. ADAMANT Node allows only the reviewed native PostgreSQL addon (`libpq@1.11.0`) and denies `javascript-obfuscator`. Leave `allowScripts` unchanged. If a user or global `.npmrc` also sets `allow-scripts`, npm 12 prints that the `.npmrc` setting is ignored; the repository `allowScripts` policy is the one that applies. See [Testing & Live Scenarios — Native PostgreSQL driver](./testing.md#native-postgresql-driver) if you need to rebuild `libpq` after changing Node.js versions.
 :::
 
 Copy the default configuration and update at least `db.password` (and any network/API settings):

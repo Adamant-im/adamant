@@ -16,7 +16,7 @@ __private.lastReceipt = null;
 
 __private.loaded = false;
 __private.cleanup = false;
-__private.isActive = false;
+__private.isActive = 0;
 
 /**
  * Initializes submodules with scope content.
@@ -132,11 +132,18 @@ Blocks.prototype.lastReceipt = {
 
 Blocks.prototype.isActive = {
   get: function () {
-    return __private.isActive;
+    return __private.isActive > 0;
   },
   set: function (isActive) {
-    __private.isActive = isActive;
-    return __private.isActive;
+    // Count overlapping block mutations. A finished rollback must not clear
+    // the shutdown guard while another apply or rollback is still active.
+    if (isActive) {
+      __private.isActive += 1;
+    } else if (__private.isActive > 0) {
+      __private.isActive -= 1;
+    }
+
+    return __private.isActive > 0;
   }
 };
 

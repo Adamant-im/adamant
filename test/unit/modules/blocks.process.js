@@ -26,7 +26,8 @@ describe('blocks process', function () {
       debug: sinon.spy(),
       error: sinon.spy(),
       info: sinon.spy(),
-      trace: sinon.spy()
+      trace: sinon.spy(),
+      warn: sinon.spy()
     };
     db = {
       query: sinon.stub().resolves([])
@@ -179,6 +180,80 @@ describe('blocks process', function () {
       )).to.equal(true);
       done();
     });
+  });
+
+  function receiveCauseFive (tip, done) {
+    lastBlock = tip;
+    blocks.lastBlock.get.returns(lastBlock);
+    blocks.lastReceipt = { update: sinon.spy() };
+    blocks.chain.deleteLastBlock = sinon.stub().callsArg(0);
+    blocks.verify.verifyReceipt = sinon.stub().returns({ verified: true, errors: [] });
+    blocks.verify.processBlock = sinon.stub().callsArgWith(2, null);
+    rounds.calc = sinon.stub().returns(1);
+
+    const logicBlock = {
+      objectNormalize: function (block) {
+        return block;
+      }
+    };
+    const forkSequence = {
+      add: function (task) {
+        task(function (err) {
+          expect(err).to.not.be.ok;
+          expect(blocks.chain.deleteLastBlock.calledOnce).to.equal(true);
+          expect(blocks.verify.processBlock.calledOnce).to.equal(true);
+          expect(blocks.verify.processBlock.firstCall.args[0].id).to.equal('winner');
+          done();
+        });
+      }
+    };
+
+    process = new Process(
+        logger,
+        logicBlock,
+        logicPeers,
+        {},
+        schema,
+        db,
+        dbSequence,
+        forkSequence,
+        { block: { id: '1' } }
+    );
+    process.onBind({
+      blocks,
+      loader,
+      rounds,
+      transport,
+      delegates: { fork: sinon.spy() }
+    });
+
+    process.onReceiveBlock({
+      id: 'winner',
+      height: 10,
+      previousBlock: 'parent',
+      timestamp: 19,
+      generatorPublicKey: 'winner-key'
+    });
+  }
+
+  it('should finish a cause-5 rollback after a locally forged tip and apply the winner', function (done) {
+    receiveCauseFive({
+      id: 'local',
+      height: 10,
+      previousBlock: 'parent',
+      timestamp: 20,
+      generatorPublicKey: 'local-key'
+    }, done);
+  });
+
+  it('should finish a cause-5 rollback after a peer-received tip and apply the winner', function (done) {
+    receiveCauseFive({
+      id: 'peer-tip',
+      height: 10,
+      previousBlock: 'parent',
+      timestamp: 20,
+      generatorPublicKey: 'previous-peer-key'
+    }, done);
   });
 
   it('should forward the shouldStop predicate to verify.processBlock', function (done) {

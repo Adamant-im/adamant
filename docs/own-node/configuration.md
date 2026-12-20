@@ -221,7 +221,7 @@ Possible log levels (from least to most verbose): `fatal`, `error`, `warn`, `inf
 - `logEvents`: Events logged by `pg-monitor` (e.g., `["error"]`).
 
 ::: info Connection recovery in v0.11.0
-Starting in v0.11.0, the database pool applies a 10-second connect timeout, 10-second TCP keepalive (pure-JS driver), and a 300-second post-migration query timeout. When PostgreSQL drops an idle or active connection (or a query times out), the node marks that client dead so `pg-promise` closes it rather than reusing it, allowing subsequent queries to open fresh connections. Coordinated graceful node shutdown before planned PostgreSQL restarts is still strongly recommended.
+Starting in v0.11.0, the database pool applies a 10-second connect timeout, 10-second TCP keepalive (pure-JS driver), and a 300-second post-migration query timeout. The native driver enforces that connect limit with libpq `connect_timeout` and does not close a client that is still connecting, so a query waiting on that connect still settles. When PostgreSQL drops an idle or active connection (or a query times out), the node marks that client dead so `pg-promise` closes it rather than reusing it, allowing subsequent queries to open fresh connections. Coordinated graceful node shutdown before planned PostgreSQL restarts is still strongly recommended.
 :::
 
 ## Redis Configuration
@@ -351,7 +351,7 @@ Configure peer discovery, HTTP rate limits, outbound verification, and peer-tabl
   "peers": {
     "enabled": true,
     "list": [
-      { "ip": "95.216.114.252", "port": 36666 },
+      { "ip": "159.69.31.136", "port": 36666 },
       { "ip": "169.58.72.175", "port": 36666 },
       { "ip": "46.4.37.157", "port": 36666 }
     ],
@@ -575,7 +575,7 @@ When encrypted secrets are configured, the node starts, syncs, serves APIs, exch
 
 The operator password is deliberately **not** accepted via command-line arguments or environment variables, because those can be exposed to other local processes.
 
-- `forging status`: Prints lock state (`loading`, `disabled`, `locked`, `partial`, or `unlocked`), delegate counts, and the address and public key of each encrypted delegate and loaded plaintext delegate. While loading or rebuilding, the state is `loading`.
+- `forging status`: Prints lock state (`loading`, `disabled`, `locked`, `partial`, or `unlocked`), delegate counts, the time of the last finished forging iteration, and the address and public key of each encrypted delegate and loaded plaintext delegate. The last finished iteration is recorded even when that iteration logged an error, because the field reports loop liveness. While loading or rebuilding, the state is `loading`. A stalled loop stays `unlocked` and logs `Forging loop has not completed an iteration`.
 - `forging unlock`: Prompts for the operator password and atomically loads all valid encrypted delegates. If any encrypted entry fails decryption, the unlock fails and no partial batch is kept. Works while `loading` (forging starts once the chain is ready). Plaintext delegates keep forging during async scrypt key derivation.
 - `forging lock`: Clears only keypairs unlocked from encrypted entries; delegates also configured in plaintext remain loaded.
 
@@ -598,7 +598,7 @@ npm run adm-node -- forging status --json --timeout 2000
 Prints one JSON line without delegate addresses or public keys:
 
 ```json
-{"state":"locked","encrypted":3,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0}
+{"state":"locked","encrypted":3,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0,"lastForgeCompletedAt":null,"forgeIterationStartedAt":null}
 ```
 
 Because every planned or unattended restart leaves encrypted delegates locked, lock-state monitoring is strongly recommended. See [Monitoring](./monitoring.md) for the complete Zabbix integration guide (`tools/zabbix/`).

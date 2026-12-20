@@ -1,6 +1,37 @@
 # Upgrading to v0.11.0
 
-This page summarizes breaking changes, configuration migrations, and operational updates introduced in ADAMANT Node `v0.11.0`. The patch releases `v0.11.2` and `v0.11.1` are listed first.
+This page summarizes breaking changes, configuration migrations, and operational updates introduced in ADAMANT Node `v0.11.0`. The patch releases `v0.11.3`, `v0.11.2`, and `v0.11.1` are listed first.
+
+## v0.11.3 Patch Release
+
+`v0.11.3` keeps block processing moving after a cause-5 fork and keeps forging scheduled when a native PostgreSQL connect finishes after the pool timer. It also replaces three default seed peers that have moved or gone offline, and updates vulnerable dependencies that have a compatible patched release ([#320](https://github.com/Adamant-im/adamant/issues/320), [#317](https://github.com/Adamant-im/adamant/issues/317), [#323](https://github.com/Adamant-im/adamant/issues/323)).
+
+- **Who should upgrade**: every node, forging nodes first. Nodes on `v0.10.x`, `v0.11.0`, `v0.11.1`, or `v0.11.2` can go straight to `v0.11.3`; all `v0.11.0` migration steps below still apply.
+- **Compatibility**: no consensus, serialization, fee, activation-height, peer rate-limit, chat validation, or SQL schema change. A `v0.11.3` node accepts and rejects exactly the same blocks as `v0.10.x` and earlier `v0.11.x` nodes.
+- **Upgrade**: pull this version, run `npm ci --omit=dev`, then a graceful restart. If the native PostgreSQL driver fails to load after `npm ci`, rebuild `node_modules/libpq` for the active Node.js version (see `AGENTS.md`).
+- **Encrypted forging**: after the restart, unlock encrypted delegates again with `npm run adm-node -- forging unlock`.
+- **Verification**: the node keeps syncing and forging. A cause-5 fork replaces the local tip with the earlier block instead of stopping block processing. `npm run adm-node -- forging status` shows the time of the last completed forging iteration.
+
+### Default seed peers
+
+The shipped `peers.list` now uses the hosts that answer mainnet `GET /peer/height`:
+
+- `195.26.255.137:36666` replaces `138.201.152.191:43998`
+- `159.69.31.136:36666` replaces `95.216.114.252:36666`
+- `147.93.131.80:36666` replaces `5.104.87.219:36666`
+
+An existing `config.json` keeps its own `peers.list`. Copy the new entries only if the node still lists the old addresses. Public node URLs are unchanged.
+
+### Fork recovery and forging
+
+- A cause-5 rollback reads the parent block outside the public and peer database queue, before any balance write. A missing, failed, or timed-out parent read leaves the current tip in place. Writes stay serialized, and a stalled rollback logs whether it is waiting, reading, or mutating ([#317](https://github.com/Adamant-im/adamant/issues/317)).
+- The native PostgreSQL driver no longer closes a client that is still connecting when the pool checkout timer fires. Each new native client still receives the configured libpq `connect_timeout`. A forging iteration that does not finish is logged and is not started a second time. Forging status includes `lastForgeCompletedAt` and `forgeIterationStartedAt` ([#323](https://github.com/Adamant-im/adamant/issues/323)).
+
+### Dependencies
+
+Production install now resolves `engine.io` `6.6.13`, which fixes the Socket.IO denial-of-service advisories in `engine.io` `6.6.12` and earlier. Development tooling also moves to `cross-spawn` `7.1.2`, `glob` `14.0.6`, and `minimatch` `11.0.13`.
+
+`npm audit` still reports three low findings for `elliptic`, `bitcore-lib`, and `bitcore-mnemonic`. `elliptic` has no patched release, and the audit's suggested `bitcore-mnemonic@0.14.0` is a breaking downgrade of the mnemonic library used for account derivation. This release keeps `bitcore-mnemonic` `10.10.7`.
 
 ## v0.11.2 Patch Release
 

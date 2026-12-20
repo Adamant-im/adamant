@@ -10,6 +10,9 @@ const UnconfirmedWriteError = require('../../helpers/unconfirmedWriteError.js');
 
 var modules, library, self, __private = {};
 
+var ROLLBACK_STALL_LOG_MS = 10000;
+var ROLLBACK_WAIT_TIMEOUT_MS = 30000;
+
 /**
  * Initializes library.
  * @memberof module:blocks
@@ -341,14 +344,53 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
   // in balancesSequence; popLastBlock uses the same sequence for the reverse path.
   // Mark block application as active while it waits for the lock too, so graceful
   // shutdown and the loader stall watchdog keep waiting for a queued apply.
-  modules.blocks.isActive.set(true);
-  library.balancesSequence.add(function (sequenceCb) {
-    __private.applyBlock(block, broadcast, sequenceCb, saveBlock);
-  }, function (err) {
-    if (err instanceof UnconfirmedWriteError) {
-      // The worker may have been rejected before it could clear this flag.
+  var released = false;
+  var balanceBatchStarted = false;
+
+  function releaseActive () {
+    if (!released) {
+      released = true;
       modules.blocks.isActive.set(false);
     }
+  }
+
+  function closeBalanceBatch (emitChanges) {
+    if (!balanceBatchStarted) {
+      return;
+    }
+
+    balanceBatchStarted = false;
+    try {
+      library.clientWs.endBalanceBatch(emitChanges);
+    } catch (batchErr) {
+      library.logger.debug(
+          'ws-client-server',
+          `Unable to finish balance event batch: ${batchErr?.message || batchErr}`,
+          batchErr?.stack
+      );
+    }
+  }
+
+  function markBalanceBatchStarted () {
+    balanceBatchStarted = true;
+  }
+
+  modules.blocks.isActive.set(true);
+  library.balancesSequence.add(function (sequenceCb) {
+    __private.applyBlock(
+        block,
+        broadcast,
+        sequenceCb,
+        saveBlock,
+        releaseActive,
+        closeBalanceBatch,
+        markBalanceBatchStarted
+    );
+  }, function (err) {
+    // A synchronous throw skips finalize. Close the batch and release isActive
+    // here so later balance events and shutdown are not blocked.
+    closeBalanceBatch(false);
+    releaseActive();
     return setImmediate(cb, err);
   });
 };
@@ -360,12 +402,11 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
  * @param {boolean}  broadcast Indicator that block needs to be broadcasted
  * @param {Function} cb Callback function
  * @param {boolean}  saveBlock Indicator that block needs to be saved to database
+ * @param {Function} releaseActive Clears this apply's isActive count once.
+ * @param {Function} closeBalanceBatch Ends this apply's balance batch once.
+ * @param {Function} markBalanceBatchStarted Records that the batch was opened.
  */
-__private.applyBlock = function (block, broadcast, cb, saveBlock) {
-  // Prevent shutdown during database writes.
-  modules.blocks.isActive.set(true);
-
-  var balanceBatchStarted = false;
+__private.applyBlock = function (block, broadcast, cb, saveBlock, releaseActive, closeBalanceBatch, markBalanceBatchStarted) {
   if (
     library.clientWs &&
     typeof library.clientWs.beginBalanceBatch === 'function' &&
@@ -373,7 +414,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
   ) {
     try {
       library.clientWs.beginBalanceBatch();
-      balanceBatchStarted = true;
+      markBalanceBatchStarted();
     } catch (batchErr) {
       library.logger.debug(
           'ws-client-server',
@@ -552,17 +593,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
     }
   }, function (err) {
     function finalize (err) {
-      if (balanceBatchStarted) {
-        try {
-          library.clientWs.endBalanceBatch(!err && Boolean(saveBlock));
-        } catch (batchErr) {
-          library.logger.debug(
-              'ws-client-server',
-              `Unable to finish balance event batch: ${batchErr?.message || batchErr}`,
-              batchErr?.stack
-          );
-        }
-      }
+      closeBalanceBatch(!err && Boolean(saveBlock));
 
       if (
         !err &&
@@ -582,7 +613,7 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
       }
 
       // Allow shutdown, database writes are finished.
-      modules.blocks.isActive.set(false);
+      releaseActive();
 
       // Nullify large objects.
       // Prevents memory leak during synchronization.
@@ -615,83 +646,271 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
 
 
 /**
- * Deletes last block, undo transactions, recalculate round
+ * Records whether a rollback is waiting, reading, or mutating.
+ * The timer lives outside the block and balance queues so a stuck worker is visible.
+ * @param {object|null} state - Active rollback, or null when it has finished.
+ * @return {void}
+ */
+__private.trackRollback = function (state) {
+  if (__private.rollbackWatch && __private.rollbackWatch.timer) {
+    clearInterval(__private.rollbackWatch.timer);
+  }
+
+  if (!state) {
+    __private.rollbackWatch = null;
+    return;
+  }
+
+  state.startedAt = Date.now();
+  state.phaseStartedAt = state.startedAt;
+  state.timer = setInterval(function () {
+    library.logger.error('blocks', 'Rollback has not finished', {
+      phase: state.phase,
+      blockId: state.blockId,
+      phaseElapsedMs: Date.now() - state.phaseStartedAt,
+      elapsedMs: Date.now() - state.startedAt,
+      balanceQueue: library.balancesSequence && typeof library.balancesSequence.count === 'function' ?
+        library.balancesSequence.count() :
+        null
+    });
+  }, ROLLBACK_STALL_LOG_MS);
+
+  if (state.timer.unref) {
+    state.timer.unref();
+  }
+
+  __private.rollbackWatch = state;
+};
+
+/**
+ * Stops the rollback watchdog only when it still belongs to this rollback.
+ * @param {object} state - Rollback that is finishing.
+ * @return {void}
+ */
+__private.clearRollbackWatch = function (state) {
+  if (__private.rollbackWatch === state) {
+    __private.trackRollback(null);
+  }
+};
+
+/**
+ * @param {object} state - Rollback that owns the watchdog.
+ * @param {string} phase - `reading`, `waiting`, or `mutating`.
+ * @return {void}
+ */
+__private.setRollbackPhase = function (state, phase) {
+  if (__private.rollbackWatch === state && state.phase !== phase) {
+    state.phase = phase;
+    state.phaseStartedAt = Date.now();
+  }
+};
+
+/**
+ * Deletes last block, undo transactions, recalculate round.
+ * The parent block is already loaded. Balance writes stay on balancesSequence.
  *
  * @private
  * @async
  * @method popLastBlock
- * @param {block} oldLastBlock
- * @param  {Function} cb Callback function
+ * @param {block} oldLastBlock - Tip being removed.
+ * @param {block} previousBlock - Parent that becomes the new tip.
+ * @param {object} rollbackState - Watchdog state for this rollback.
+ * @param {Function} cb Callback function
  * @return {Function} cb Callback function from params (through setImmediate)
  * @return {object}   cb.err Error
  * @return {object}   cb.obj New last block
  */
-__private.popLastBlock = function (oldLastBlock, cb) {
-  // Execute in sequence via balancesSequence
-  library.balancesSequence.add(function (cb) {
-    // Load previous block from full_blocks_list table
-    // TODO: Can be inefficient, need performance tests
-    modules.blocks.utils.loadBlocksPart({ id: oldLastBlock.previousBlock }, function (err, previousBlock) {
-      if (err || !previousBlock.length) {
-        return setImmediate(cb, err || 'previousBlock is null');
-      }
-      previousBlock = previousBlock[0];
+__private.popLastBlock = function (oldLastBlock, previousBlock, rollbackState, cb) {
+  // The parent was already loaded. Keep balance serialization for the writes.
+  // Waiting has written nothing yet, so shutdown or a wait deadline can cancel it.
+  modules.blocks.isActive.set(true);
+  __private.setRollbackPhase(rollbackState, 'waiting');
 
-      // Reverse order of transactions in last blocks...
-      async.eachSeries(oldLastBlock.transactions.reverse(), function (transaction, cb) {
-        async.series([
-          function (cb) {
-            // Retrieve sender by public key
-            modules.accounts.getAccount({ publicKey: transaction.senderPublicKey }, function (err, sender) {
-              if (err) {
-                return setImmediate(cb, err);
-              }
-              // Undoing confirmed tx - refresh confirmed balance (see: logic.transaction.undo, logic.transfer.undo)
-              // WARNING: DB_WRITE
-              modules.transactions.undo(transaction, oldLastBlock, sender, cb);
-            });
-          }, function (cb) {
-            // Undoing unconfirmed tx - refresh unconfirmed balance (see: logic.transaction.undoUnconfirmed)
+  var settled = false;
+  var cancelled = false;
+  var mutating = false;
+  var balanceBatchStarted = false;
+  var waitTimer;
+  var cleaningPoll;
+
+  function closeBalanceBatch (emitChanges) {
+    if (!balanceBatchStarted) {
+      return;
+    }
+
+    balanceBatchStarted = false;
+    try {
+      library.clientWs.endBalanceBatch(emitChanges);
+    } catch (batchErr) {
+      library.logger.debug(
+          'ws-client-server',
+          `Unable to finish rollback balance event batch: ${batchErr?.message || batchErr}`,
+          batchErr?.stack
+      );
+    }
+  }
+
+  function stopWaiting () {
+    if (waitTimer) {
+      clearTimeout(waitTimer);
+      waitTimer = null;
+    }
+    if (cleaningPoll) {
+      clearInterval(cleaningPoll);
+      cleaningPoll = null;
+    }
+  }
+
+  function finish (err, newLastBlock) {
+    if (settled) {
+      return;
+    }
+
+    settled = true;
+    stopWaiting();
+    modules.blocks.isActive.set(false);
+    return setImmediate(cb, err, newLastBlock);
+  }
+
+  function cancelWait (reason) {
+    if (settled || mutating) {
+      return;
+    }
+
+    cancelled = true;
+    finish(reason);
+  }
+
+  waitTimer = setTimeout(function () {
+    cancelWait('Rollback timed out waiting for the balance queue');
+  }, ROLLBACK_WAIT_TIMEOUT_MS);
+
+  if (waitTimer.unref) {
+    waitTimer.unref();
+  }
+
+  cleaningPoll = setInterval(function () {
+    if (
+      modules.blocks.isCleaning &&
+      typeof modules.blocks.isCleaning.get === 'function' &&
+      modules.blocks.isCleaning.get()
+    ) {
+      cancelWait('Cleaning up');
+    }
+  }, 250);
+
+  if (cleaningPoll.unref) {
+    cleaningPoll.unref();
+  }
+
+  library.balancesSequence.add(function (cb) {
+    if (cancelled || settled) {
+      return setImmediate(cb, 'Rollback cancelled before mutation');
+    }
+
+    var currentTip = modules.blocks.lastBlock.get();
+
+    if (!currentTip || currentTip.id !== oldLastBlock.id) {
+      return setImmediate(cb, 'Rollback tip changed before mutation');
+    }
+
+    if (
+      modules.blocks.isCleaning &&
+      typeof modules.blocks.isCleaning.get === 'function' &&
+      modules.blocks.isCleaning.get()
+    ) {
+      return setImmediate(cb, 'Cleaning up');
+    }
+
+    mutating = true;
+    stopWaiting();
+    __private.setRollbackPhase(rollbackState, 'mutating');
+
+    // Start the balance batch only after this rollback owns the write path.
+    // A cancelled wait must not open or discard another operation's batch.
+    if (
+      library.clientWs &&
+      typeof library.clientWs.beginBalanceBatch === 'function' &&
+      typeof library.clientWs.endBalanceBatch === 'function'
+    ) {
+      try {
+        library.clientWs.beginBalanceBatch();
+        balanceBatchStarted = true;
+      } catch (batchErr) {
+        library.logger.debug(
+            'ws-client-server',
+            `Unable to begin rollback balance event batch: ${batchErr?.message || batchErr}`,
+            batchErr?.stack
+        );
+      }
+    }
+
+    function finishMutation (err, newLastBlock) {
+      closeBalanceBatch(!err);
+      return setImmediate(cb, err, newLastBlock);
+    }
+
+    // Reverse order of transactions in last blocks...
+    async.eachSeries((oldLastBlock.transactions || []).slice().reverse(), function (transaction, cb) {
+      async.series([
+        function (cb) {
+          // Retrieve sender by public key
+          modules.accounts.getAccount({ publicKey: transaction.senderPublicKey }, function (err, sender) {
+            if (err) {
+              return setImmediate(cb, err);
+            }
+            // Undoing confirmed tx - refresh confirmed balance (see: logic.transaction.undo, logic.transfer.undo)
             // WARNING: DB_WRITE
-            modules.transactions.undoUnconfirmed(transaction, cb);
-          }, function (cb) {
-            return setImmediate(cb);
-          }
-        ], cb);
-      }, function (err) {
+            modules.transactions.undo(transaction, oldLastBlock, sender, cb);
+          });
+        }, function (cb) {
+          // Undoing unconfirmed tx - refresh unconfirmed balance (see: logic.transaction.undoUnconfirmed)
+          // WARNING: DB_WRITE
+          modules.transactions.undoUnconfirmed(transaction, cb);
+        }, function (cb) {
+          return setImmediate(cb);
+        }
+      ], cb);
+    }, function (err) {
+      if (err) {
+        // Fatal error, memory tables will be inconsistent
+        library.logger.error('transactions', 'Failed to undo transactions', err);
+
+        return process.exit(0);
+      }
+
+      // Perform backward tick on rounds
+      // WARNING: DB_WRITE
+      modules.rounds.backwardTick(oldLastBlock, previousBlock, function (err) {
         if (err) {
           // Fatal error, memory tables will be inconsistent
-          library.logger.error('transactions', 'Failed to undo transactions', err);
+          library.logger.error('transactions', 'Failed to perform backwards tick', err);
 
           return process.exit(0);
         }
 
-        // Perform backward tick on rounds
-        // WARNING: DB_WRITE
-        modules.rounds.backwardTick(oldLastBlock, previousBlock, function (err) {
+        // Delete last block from blockchain
+        // WARNING: Db_WRITE
+        self.deleteBlock(oldLastBlock.id, function (err) {
           if (err) {
             // Fatal error, memory tables will be inconsistent
-            library.logger.error('transactions', 'Failed to perform backwards tick', err);
+            library.logger.error('blocks', 'Failed to delete block', err);
 
             return process.exit(0);
           }
 
-          // Delete last block from blockchain
-          // WARNING: Db_WRITE
-          self.deleteBlock(oldLastBlock.id, function (err) {
-            if (err) {
-              // Fatal error, memory tables will be inconsistent
-              library.logger.error('blocks', 'Failed to delete block', err);
-
-              return process.exit(0);
-            }
-
-            return setImmediate(cb, null, previousBlock);
-          });
+          // Publish the parent before this worker releases balancesSequence.
+          modules.blocks.lastBlock.set(previousBlock);
+          return finishMutation(null, previousBlock);
         });
       });
     });
-  }, cb);
+  }, function (err, newLastBlock) {
+    // A synchronous throw skips finishMutation. Close the batch here so later
+    // balance events are not queued forever.
+    closeBalanceBatch(false);
+    finish(err, newLastBlock);
+  });
 };
 
 /**
@@ -713,44 +932,72 @@ Chain.prototype.deleteLastBlock = function (cb) {
     return setImmediate(cb, 'Cannot delete genesis block');
   }
 
-  var balanceBatchStarted = false;
   if (
-    library.clientWs &&
-    typeof library.clientWs.beginBalanceBatch === 'function' &&
-    typeof library.clientWs.endBalanceBatch === 'function'
+    modules.blocks.isCleaning &&
+    typeof modules.blocks.isCleaning.get === 'function' &&
+    modules.blocks.isCleaning.get()
   ) {
-    try {
-      library.clientWs.beginBalanceBatch();
-      balanceBatchStarted = true;
-    } catch (batchErr) {
-      library.logger.debug(
-          'ws-client-server',
-          `Unable to begin rollback balance event batch: ${batchErr?.message || batchErr}`,
-          batchErr?.stack
-      );
-    }
+    return setImmediate(cb, 'Cleaning up');
   }
 
-  // Delete last block, replace last block with previous block, undo things
-  __private.popLastBlock(lastBlock, function (err, newLastBlock) {
-    if (balanceBatchStarted) {
-      try {
-        library.clientWs.endBalanceBatch(!err);
-      } catch (batchErr) {
-        library.logger.debug(
-            'ws-client-server',
-            `Unable to finish rollback balance event batch: ${batchErr?.message || batchErr}`,
-            batchErr?.stack
-        );
-      }
+  var rollbackState = {
+    phase: 'reading',
+    blockId: lastBlock.id
+  };
+
+  modules.blocks.isActive.set(true);
+  __private.trackRollback(rollbackState);
+
+  modules.blocks.utils.loadBlockById(lastBlock.previousBlock, function (readErr, previousBlock) {
+    if (readErr || !previousBlock) {
+      modules.blocks.isActive.set(false);
+      __private.clearRollbackWatch(rollbackState);
+      library.logger.error('blocks', 'Rollback stopped before the first write', readErr || 'previousBlock is null');
+      return setImmediate(cb, readErr || 'previousBlock is null');
     }
 
+    var currentTip = modules.blocks.lastBlock.get();
+
+    if (!currentTip || currentTip.id !== lastBlock.id) {
+      modules.blocks.isActive.set(false);
+      __private.clearRollbackWatch(rollbackState);
+      return setImmediate(cb, 'Rollback tip changed before mutation');
+    }
+
+    if (
+      modules.blocks.isCleaning &&
+      typeof modules.blocks.isCleaning.get === 'function' &&
+      modules.blocks.isCleaning.get()
+    ) {
+      modules.blocks.isActive.set(false);
+      __private.clearRollbackWatch(rollbackState);
+      return setImmediate(cb, 'Cleaning up');
+    }
+
+    __private.deleteLoadedTip(lastBlock, previousBlock, rollbackState, cb);
+  });
+};
+
+/**
+ * Undoes a tip whose parent has already been loaded.
+ * @param {object} lastBlock - Tip being removed.
+ * @param {object} previousBlock - Parent that becomes the new tip.
+ * @param {object} rollbackState - Watchdog state for this rollback.
+ * @param {Function} cb - Callback.
+ * @return {void}
+ */
+__private.deleteLoadedTip = function (lastBlock, previousBlock, rollbackState, cb) {
+  // Delete last block, replace last block with previous block, undo things
+  __private.popLastBlock(lastBlock, previousBlock, rollbackState, function (err, newLastBlock) {
     if (err) {
       library.logger.error('blocks', 'An error occurred while deleting last block', lastBlock);
     } else {
-      // Replace last block with previous
-      lastBlock = modules.blocks.lastBlock.set(newLastBlock);
+      // The worker already published the parent. Do not write lastBlock again:
+      // balancesSequence may already have applied a newer tip.
+      lastBlock = newLastBlock;
     }
+    modules.blocks.isActive.set(false);
+    __private.clearRollbackWatch(rollbackState);
     return setImmediate(cb, err, lastBlock);
   });
 };

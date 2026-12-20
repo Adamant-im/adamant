@@ -487,7 +487,9 @@ describe('forgingControl', () => {
             encryptedLoaded: 0,
             plaintext: 1,
             invalidEncrypted: 1,
-            loadedKeypairs: 1
+            loadedKeypairs: 1,
+            lastForgeCompletedAt: null,
+            forgeIterationStartedAt: null
           });
           expect(result.stdout).to.not.include('private-address');
           expect(result.stdout).to.not.include('private-public-key');
@@ -522,7 +524,9 @@ describe('forgingControl', () => {
             encryptedLoaded: 0,
             plaintext: 0,
             invalidEncrypted: 0,
-            loadedKeypairs: 0
+            loadedKeypairs: 0,
+            lastForgeCompletedAt: null,
+            forgeIterationStartedAt: null
           });
         });
 

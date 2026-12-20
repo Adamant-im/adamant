@@ -20,7 +20,7 @@ The underlying node command prints one JSON line containing no delegate addresse
 Example output:
 
 ```json
-{"state":"locked","encrypted":3,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0}
+{"state":"locked","encrypted":3,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0,"lastForgeCompletedAt":null,"forgeIterationStartedAt":null}
 ```
 
 - Run the command as the node service user. The CLI verifies that the socket and its parent directory belong to that user and are not group- or world-writable.
