@@ -52,9 +52,9 @@ describe('blocks utils - loadBlockById', function () {
       })
     };
     blockLogic = {
-      dbRead: function (row) {
+      dbRead: sinon.spy(function (row) {
         return row && row.b_id ? { id: row.b_id, height: row.b_height, transactions: [] } : null;
-      }
+      })
     };
     utils = new Utils(logger, blockLogic, { dbRead: function () { return null; } }, db, dbSequence, { block: { id: 'genesis' } });
   });
@@ -74,6 +74,16 @@ describe('blocks utils - loadBlockById', function () {
     });
   });
 
+  it('calls back when the parent query throws synchronously', function (done) {
+    db.query.throws(new Error('pool is closed'));
+
+    utils.loadBlockById('parent', function (err, block) {
+      expect(err).to.equal('Blocks#loadBlockById error');
+      expect(block).to.equal(undefined);
+      done();
+    });
+  });
+
   it('ignores a late completion after the read timed out', function (done) {
     this.timeout(5000);
     const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -87,6 +97,7 @@ describe('blocks utils - loadBlockById', function () {
       expect(block).to.equal(undefined);
       resolveQuery([{ b_id: 'parent', b_height: 4 }]);
       setImmediate(function () {
+        expect(blockLogic.dbRead.called).to.equal(false);
         clock.restore();
         done();
       });

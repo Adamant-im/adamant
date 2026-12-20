@@ -136,18 +136,27 @@ Utils.prototype.loadBlockById = function (id, cb) {
     return finish('previousBlock is null');
   }
 
-  library.db.query(sql.loadBlocksData({ id: id }), { id: id }).then(function (rows) {
-    var blocks = self.readDbRows(rows || []);
+  try {
+    library.db.query(sql.loadBlocksData({ id: id }), { id: id }).then(function (rows) {
+      if (settled) {
+        return;
+      }
 
-    if (!blocks.length) {
-      return finish('previousBlock is null');
-    }
+      var blocks = self.readDbRows(rows || []);
 
-    return finish(null, blocks[0]);
-  }).catch(function (err) {
+      if (!blocks.length) {
+        return finish('previousBlock is null');
+      }
+
+      return finish(null, blocks[0]);
+    }).catch(function (err) {
+      library.logger.error('blocks', `Failed to load block ${id}: ${err?.message || err}`, err && err.stack);
+      return finish('Blocks#loadBlockById error');
+    });
+  } catch (err) {
     library.logger.error('blocks', `Failed to load block ${id}: ${err?.message || err}`, err && err.stack);
     return finish('Blocks#loadBlockById error');
-  });
+  }
 };
 
 /**

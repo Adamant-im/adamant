@@ -11,6 +11,7 @@ const UnconfirmedWriteError = require('../../helpers/unconfirmedWriteError.js');
 var modules, library, self, __private = {};
 
 var ROLLBACK_STALL_LOG_MS = 10000;
+var ROLLBACK_WAIT_TIMEOUT_MS = 30000;
 
 /**
  * Initializes library.
@@ -343,12 +344,15 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
   // in balancesSequence; popLastBlock uses the same sequence for the reverse path.
   // Mark block application as active while it waits for the lock too, so graceful
   // shutdown and the loader stall watchdog keep waiting for a queued apply.
+  var workerStarted = false;
+
   modules.blocks.isActive.set(true);
   library.balancesSequence.add(function (sequenceCb) {
+    workerStarted = true;
     __private.applyBlock(block, broadcast, sequenceCb, saveBlock);
   }, function (err) {
-    if (err instanceof UnconfirmedWriteError) {
-      // The worker may have been rejected before it could clear this flag.
+    if (!workerStarted) {
+      // The worker never started, so it could not clear this flag.
       modules.blocks.isActive.set(false);
     }
     return setImmediate(cb, err);
@@ -364,9 +368,6 @@ Chain.prototype.applyBlock = function (block, broadcast, cb, saveBlock) {
  * @param {boolean}  saveBlock Indicator that block needs to be saved to database
  */
 __private.applyBlock = function (block, broadcast, cb, saveBlock) {
-  // Prevent shutdown during database writes.
-  modules.blocks.isActive.set(true);
-
   var balanceBatchStarted = false;
   if (
     library.clientWs &&
@@ -633,10 +634,12 @@ __private.trackRollback = function (state) {
   }
 
   state.startedAt = Date.now();
+  state.phaseStartedAt = state.startedAt;
   state.timer = setInterval(function () {
     library.logger.error('blocks', 'Rollback has not finished', {
       phase: state.phase,
       blockId: state.blockId,
+      phaseElapsedMs: Date.now() - state.phaseStartedAt,
       elapsedMs: Date.now() - state.startedAt,
       balanceQueue: library.balancesSequence && typeof library.balancesSequence.count === 'function' ?
         library.balancesSequence.count() :
@@ -652,12 +655,24 @@ __private.trackRollback = function (state) {
 };
 
 /**
+ * Stops the rollback watchdog only when it still belongs to this rollback.
+ * @param {object} state - Rollback that is finishing.
+ * @return {void}
+ */
+__private.clearRollbackWatch = function (state) {
+  if (__private.rollbackWatch === state) {
+    __private.trackRollback(null);
+  }
+};
+
+/**
  * @param {string} phase - `reading`, `waiting`, or `mutating`.
  * @return {void}
  */
 __private.setRollbackPhase = function (phase) {
-  if (__private.rollbackWatch) {
+  if (__private.rollbackWatch && __private.rollbackWatch.phase !== phase) {
     __private.rollbackWatch.phase = phase;
+    __private.rollbackWatch.phaseStartedAt = Date.now();
   }
 };
 
@@ -677,9 +692,74 @@ __private.setRollbackPhase = function (phase) {
  */
 __private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
   // The parent was already loaded. Keep balance serialization for the writes.
+  // Waiting has written nothing yet, so shutdown or a wait deadline can cancel it.
   modules.blocks.isActive.set(true);
   __private.setRollbackPhase('waiting');
+
+  var settled = false;
+  var cancelled = false;
+  var mutating = false;
+  var waitTimer;
+  var cleaningPoll;
+
+  function stopWaiting () {
+    if (waitTimer) {
+      clearTimeout(waitTimer);
+      waitTimer = null;
+    }
+    if (cleaningPoll) {
+      clearInterval(cleaningPoll);
+      cleaningPoll = null;
+    }
+  }
+
+  function finish (err, newLastBlock) {
+    if (settled) {
+      return;
+    }
+
+    settled = true;
+    stopWaiting();
+    modules.blocks.isActive.set(false);
+    return setImmediate(cb, err, newLastBlock);
+  }
+
+  function cancelWait (reason) {
+    if (settled || mutating) {
+      return;
+    }
+
+    cancelled = true;
+    finish(reason);
+  }
+
+  waitTimer = setTimeout(function () {
+    cancelWait('Rollback timed out waiting for the balance queue');
+  }, ROLLBACK_WAIT_TIMEOUT_MS);
+
+  if (waitTimer.unref) {
+    waitTimer.unref();
+  }
+
+  cleaningPoll = setInterval(function () {
+    if (
+      modules.blocks.isCleaning &&
+      typeof modules.blocks.isCleaning.get === 'function' &&
+      modules.blocks.isCleaning.get()
+    ) {
+      cancelWait('Cleaning up');
+    }
+  }, 250);
+
+  if (cleaningPoll.unref) {
+    cleaningPoll.unref();
+  }
+
   library.balancesSequence.add(function (cb) {
+    if (cancelled || settled) {
+      return setImmediate(cb, 'Rollback cancelled before mutation');
+    }
+
     var currentTip = modules.blocks.lastBlock.get();
 
     if (!currentTip || currentTip.id !== oldLastBlock.id) {
@@ -689,13 +769,13 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
     if (
       modules.blocks.isCleaning &&
       typeof modules.blocks.isCleaning.get === 'function' &&
-      modules.blocks.isCleaning.get() &&
-      !__private.rollbackMutating
+      modules.blocks.isCleaning.get()
     ) {
       return setImmediate(cb, 'Cleaning up');
     }
 
-    __private.rollbackMutating = true;
+    mutating = true;
+    stopWaiting();
     __private.setRollbackPhase('mutating');
 
     // Reverse order of transactions in last blocks...
@@ -747,13 +827,14 @@ __private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
             return process.exit(0);
           }
 
+          // Publish the parent before this worker releases balancesSequence.
+          modules.blocks.lastBlock.set(previousBlock);
           return setImmediate(cb, null, previousBlock);
         });
       });
     });
   }, function (err, newLastBlock) {
-    __private.rollbackMutating = false;
-    return setImmediate(cb, err, newLastBlock);
+    finish(err, newLastBlock);
   });
 };
 
@@ -776,16 +857,26 @@ Chain.prototype.deleteLastBlock = function (cb) {
     return setImmediate(cb, 'Cannot delete genesis block');
   }
 
-  modules.blocks.isActive.set(true);
-  __private.trackRollback({
+  if (
+    modules.blocks.isCleaning &&
+    typeof modules.blocks.isCleaning.get === 'function' &&
+    modules.blocks.isCleaning.get()
+  ) {
+    return setImmediate(cb, 'Cleaning up');
+  }
+
+  var rollbackState = {
     phase: 'reading',
     blockId: lastBlock.id
-  });
+  };
+
+  modules.blocks.isActive.set(true);
+  __private.trackRollback(rollbackState);
 
   modules.blocks.utils.loadBlockById(lastBlock.previousBlock, function (readErr, previousBlock) {
     if (readErr || !previousBlock) {
       modules.blocks.isActive.set(false);
-      __private.trackRollback(null);
+      __private.clearRollbackWatch(rollbackState);
       library.logger.error('blocks', 'Rollback stopped before the first write', readErr || 'previousBlock is null');
       return setImmediate(cb, readErr || 'previousBlock is null');
     }
@@ -794,11 +885,21 @@ Chain.prototype.deleteLastBlock = function (cb) {
 
     if (!currentTip || currentTip.id !== lastBlock.id) {
       modules.blocks.isActive.set(false);
-      __private.trackRollback(null);
+      __private.clearRollbackWatch(rollbackState);
       return setImmediate(cb, 'Rollback tip changed before mutation');
     }
 
-    __private.deleteLoadedTip(lastBlock, previousBlock, cb);
+    if (
+      modules.blocks.isCleaning &&
+      typeof modules.blocks.isCleaning.get === 'function' &&
+      modules.blocks.isCleaning.get()
+    ) {
+      modules.blocks.isActive.set(false);
+      __private.clearRollbackWatch(rollbackState);
+      return setImmediate(cb, 'Cleaning up');
+    }
+
+    __private.deleteLoadedTip(lastBlock, previousBlock, rollbackState, cb);
   });
 };
 
@@ -806,10 +907,11 @@ Chain.prototype.deleteLastBlock = function (cb) {
  * Undoes a tip whose parent has already been loaded.
  * @param {object} lastBlock - Tip being removed.
  * @param {object} previousBlock - Parent that becomes the new tip.
+ * @param {object} rollbackState - Watchdog state for this rollback.
  * @param {Function} cb - Callback.
  * @return {void}
  */
-__private.deleteLoadedTip = function (lastBlock, previousBlock, cb) {
+__private.deleteLoadedTip = function (lastBlock, previousBlock, rollbackState, cb) {
   var balanceBatchStarted = false;
   if (
     library.clientWs &&
@@ -845,11 +947,12 @@ __private.deleteLoadedTip = function (lastBlock, previousBlock, cb) {
     if (err) {
       library.logger.error('blocks', 'An error occurred while deleting last block', lastBlock);
     } else {
-      // Replace last block with previous
+      // The worker already published the parent. Keep the in-memory tip aligned
+      // if a later step still returns the replacement block.
       lastBlock = modules.blocks.lastBlock.set(newLastBlock);
     }
     modules.blocks.isActive.set(false);
-    __private.trackRollback(null);
+    __private.clearRollbackWatch(rollbackState);
     return setImmediate(cb, err, lastBlock);
   });
 };

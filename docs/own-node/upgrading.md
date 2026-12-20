@@ -25,7 +25,7 @@ An existing `config.json` keeps its own `peers.list`. Copy the new entries only 
 ### Fork recovery and forging
 
 - A cause-5 rollback reads the parent block outside the public and peer database queue, before any balance write. A missing, failed, or timed-out parent read leaves the current tip in place. Writes stay serialized, and a stalled rollback logs whether it is waiting, reading, or mutating ([#317](https://github.com/Adamant-im/adamant/issues/317)).
-- The native PostgreSQL driver no longer closes a client that is still connecting when the pool checkout timer fires. libpq `connect_timeout` still bounds the connect. A forging iteration that does not finish is logged and is not started a second time. Forging status includes `lastForgeCompletedAt` and `forgeIterationStartedAt` ([#323](https://github.com/Adamant-im/adamant/issues/323)).
+- The native PostgreSQL driver no longer closes a client that is still connecting when the pool checkout timer fires. Each new native client still receives the configured libpq `connect_timeout`. A forging iteration that does not finish is logged and is not started a second time. Forging status includes `lastForgeCompletedAt` and `forgeIterationStartedAt` ([#323](https://github.com/Adamant-im/adamant/issues/323)).
 
 ### Dependencies
 

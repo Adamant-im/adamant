@@ -152,6 +152,11 @@ describe('helpers/database', () => {
 
       db.$pool._clients.forEach(function (client) {
         expect(client.connectionParameters.query_timeout).to.equal(database.QUERY_TIMEOUT_MS);
+        if (database.usesNativeDriver()) {
+          expect(client.connectionParameters.connect_timeout).to.equal(
+              Math.floor(database.CONNECTION_TIMEOUT_MS / 1000)
+          );
+        }
       });
 
       const terminated = await terminatePooledBackends(modulesLoader.scope.config.db);
@@ -282,24 +287,52 @@ function delay (ms) {
 }
 
 describe('native connection timeout', function () {
+  const { modulesLoader } = require('../../common/initModule.js');
+
   before(function () {
     if (!database.usesNativeDriver()) {
       this.skip();
     }
   });
 
+  function databaseConfig (port, connectionTimeoutMillis, connectTimeoutSeconds) {
+    const dbConfig = modulesLoader.scope.config.db;
+    const config = {
+      // The proxy listens on IPv4. `localhost` can resolve to ::1 and miss it.
+      host: '127.0.0.1',
+      port: port,
+      database: dbConfig.database,
+      user: dbConfig.user,
+      password: dbConfig.password,
+      poolSize: 20,
+      connectionTimeoutMillis: connectionTimeoutMillis
+    };
+
+    if (connectTimeoutSeconds != null) {
+      config.connect_timeout = connectTimeoutSeconds;
+    }
+
+    return database.preparePoolConfig(config);
+  }
+
   it('settles a query whose native connect finishes after the pool timer', function (done) {
-    this.timeout(20000);
+    this.timeout(25000);
 
     const net = require('net');
     const domain = require('domain');
     const pgp = require('pg-promise')({ pgNative: true });
+    const dbConfig = modulesLoader.scope.config.db;
+    const timers = [];
+    const sockets = [];
+    const domainErrors = [];
     const proxy = net.createServer(function (client) {
+      sockets.push(client);
       client.pause();
       client.on('error', function () {});
-      setTimeout(function () {
-        const server = net.connect(5432, '127.0.0.1');
+      timers.push(setTimeout(function () {
+        const server = net.connect(dbConfig.port || 5432, '127.0.0.1');
 
+        sockets.push(server);
         server.on('error', function () {
           client.destroy();
         });
@@ -310,51 +343,198 @@ describe('native connection timeout', function () {
           client.destroy();
         });
         client.pipe(server).pipe(client);
-      }, 1300);
+      }, 2000));
     });
 
+    function closeProxy () {
+      timers.forEach(function (timer) {
+        clearTimeout(timer);
+      });
+      sockets.forEach(function (socket) {
+        socket.destroy();
+      });
+      proxy.close();
+    }
+
     proxy.listen(0, '127.0.0.1', function () {
-      const db = pgp(database.preparePoolConfig({
-        host: '127.0.0.1',
-        port: proxy.address().port,
-        database: 'adamant_test',
-        user: 'adamanttest',
-        password: 'password',
-        poolSize: 20,
-        connectionTimeoutMillis: 2000
-      }));
+      // Pool timer is shorter than the handshake delay. Native connects also
+      // share the libuv thread pool, so later clients start after earlier ones
+      // finish. libpq must keep a deadline longer than that whole wait.
+      const db = pgp(databaseConfig(proxy.address().port, 1000, 10));
+      let pending = 11;
+      let succeeded = 0;
+      let failed = false;
+      const queryErrors = [];
 
       database.protectNativeConnect(db.$pool);
       database.enableQueryTimeout(db.$pool, 3000);
 
+      function settleOne (err) {
+        pending -= 1;
+        if (err) {
+          queryErrors.push(err && err.message ? err.message : String(err));
+        } else {
+          succeeded += 1;
+        }
+        if (pending === 0) {
+          finish(succeeded === 11 ? null : new Error('delayed native connect did not complete every query: ' + queryErrors.join(' | ')));
+        }
+      }
+
+      function finish (err) {
+        if (failed) {
+          return;
+        }
+        failed = true;
+        const client = db.$pool._clients[0];
+        const connectTimeout = client && client.connectionParameters ?
+          client.connectionParameters.connect_timeout :
+          null;
+
+        closeProxy();
+        db.$pool.end().catch(function () {}).finally(function () {
+          if (err) {
+            done(err);
+            return;
+          }
+
+          try {
+            expect(pending).to.equal(0);
+            expect(domainErrors).to.deep.equal([]);
+            expect(connectTimeout).to.equal(10);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        });
+      }
+
       for (let i = 0; i < 10; i++) {
         const other = domain.create();
 
-        other.on('error', function () {});
+        other.on('error', function (err) {
+          domainErrors.push(err && err.message ? err.message : String(err));
+        });
         other.run(function () {
-          db.query('SELECT 1').catch(function () {});
+          db.query('SELECT 1').then(function () {
+            settleOne();
+          }, settleOne);
         });
       }
 
       const request = domain.create();
-      let settled = false;
 
-      request.on('error', function () {});
+      request.on('error', function (err) {
+        domainErrors.push(err && err.message ? err.message : String(err));
+      });
       request.run(function () {
         db.query('SELECT 1').then(function () {
-          settled = true;
-        }, function () {
-          settled = true;
-        });
+          settleOne();
+        }, settleOne);
       });
 
-      setTimeout(function () {
+      timers.push(setTimeout(function () {
+        if (pending !== 0) {
+          finish(new Error('queries did not settle before the pool was closed'));
+        }
+      }, 15000));
+    });
+  });
+
+  it('settles the same delayed native connect without an active domain', function (done) {
+    this.timeout(25000);
+
+    const net = require('net');
+    const pgp = require('pg-promise')({ pgNative: true });
+    const dbConfig = modulesLoader.scope.config.db;
+    const timers = [];
+    const sockets = [];
+    const proxy = net.createServer(function (client) {
+      sockets.push(client);
+      client.pause();
+      client.on('error', function () {});
+      timers.push(setTimeout(function () {
+        const server = net.connect(dbConfig.port || 5432, '127.0.0.1');
+
+        sockets.push(server);
+        server.on('error', function () {
+          client.destroy();
+        });
+        client.pipe(server).pipe(client);
+      }, 2000));
+    });
+
+    proxy.listen(0, '127.0.0.1', function () {
+      const db = pgp(databaseConfig(proxy.address().port, 1000, 10));
+
+      database.protectNativeConnect(db.$pool);
+      db.query('SELECT 1 AS ok').then(function (row) {
+        timers.forEach(function (timer) {
+          clearTimeout(timer);
+        });
+        sockets.forEach(function (socket) {
+          socket.destroy();
+        });
         proxy.close();
-        db.$pool.end().catch(function () {}).finally(function () {
-          expect(settled).to.equal(true);
+        return db.$pool.end().then(function () {
+          expect(Number(row[0].ok)).to.equal(1);
           done();
         });
-      }, 8000);
+      }).catch(function (err) {
+        timers.forEach(function (timer) {
+          clearTimeout(timer);
+        });
+        sockets.forEach(function (socket) {
+          socket.destroy();
+        });
+        proxy.close();
+        db.$pool.end().catch(function () {}).finally(function () {
+          done(err);
+        });
+      });
+    });
+  });
+
+  it('rejects a native connect that never completes the handshake', function (done) {
+    this.timeout(10000);
+
+    const net = require('net');
+    const pgp = require('pg-promise')({ pgNative: true });
+    const sockets = [];
+    const blackhole = net.createServer(function (client) {
+      sockets.push(client);
+      client.on('error', function () {});
+    });
+
+    blackhole.listen(0, '127.0.0.1', function () {
+      const db = pgp(databaseConfig(blackhole.address().port, 2000));
+      const started = Date.now();
+
+      database.protectNativeConnect(db.$pool);
+      db.query('SELECT 1').then(function () {
+        done(new Error('blackhole connect unexpectedly succeeded'));
+      }).catch(function (err) {
+        const elapsed = Date.now() - started;
+        const client = db.$pool._clients[0];
+
+        sockets.forEach(function (socket) {
+          socket.destroy();
+        });
+        blackhole.close();
+        db.$pool.end().catch(function () {}).finally(function () {
+          try {
+            expect(err).to.be.instanceOf(Error);
+            expect(elapsed).to.be.at.least(1500);
+            expect(elapsed).to.be.lessThan(6000);
+            if (client && client.connectionParameters) {
+              expect(client.connectionParameters.connect_timeout).to.equal(2);
+            }
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        });
+      });
     });
   });
 });

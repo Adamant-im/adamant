@@ -252,7 +252,7 @@ function printStatus (status) {
     'Invalid encrypted delegates in config: ' + (status.invalidEncryptedDelegates || 0),
     'Plaintext delegates in config: ' + (status.plaintextDelegates || 0),
     'Loaded keypairs: ' + (status.loadedKeypairs || 0),
-    'Last forge iteration: ' + (status.lastForgeCompletedAt || 'none')
+    'Last forge iteration: ' + (status.lastForgeCompletedAt ? new Date(status.lastForgeCompletedAt).toISOString() : 'none')
   ];
 
   (status.delegates || []).forEach(function (delegate) {

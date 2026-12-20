@@ -341,9 +341,40 @@ function usesNativeDriver () {
 }
 
 /**
+ * Seconds libpq should wait for a native connect.
+ * `pg` ignores `config.connect_timeout` and derives the value from
+ * `connectionTimeoutMillis`, so the pool timeout cannot be the source while
+ * `protectNativeConnect` temporarily sets that option to 0.
+ * @param {object} pool
+ * @param {number} savedTimeout - Pool checkout timeout in milliseconds.
+ * @return {number}
+ */
+function nativeConnectTimeoutSeconds (pool, savedTimeout) {
+  var configured = pool && pool.options ? pool.options.connect_timeout : null;
+
+  if (configured != null && configured !== '') {
+    var parsed = Number(configured);
+
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+
+  if (savedTimeout > 0) {
+    return Math.max(1, Math.floor(savedTimeout / 1000));
+  }
+
+  var envTimeout = Number(process.env.PGCONNECT_TIMEOUT);
+
+  return Number.isFinite(envTimeout) ? envTimeout : 0;
+}
+
+/**
  * Stops pg-pool from ending a native client that is still connecting.
  * Checkout of an idle or busy client still uses connectionTimeoutMillis.
- * libpq enforces the connect deadline through connect_timeout.
+ * Each new client gets the libpq connect deadline explicitly, because
+ * zeroing connectionTimeoutMillis would otherwise make `pg` emit
+ * `connect_timeout=0` and disable the deadline.
  * @param {object} pool
  * @return {void}
  */
@@ -353,16 +384,40 @@ function protectNativeConnect (pool) {
   }
 
   var originalNewClient = pool.newClient;
+  var OriginalClient = pool.Client;
+
+  if (typeof OriginalClient === 'function') {
+    pool.Client = function (options) {
+      var client = new OriginalClient(options);
+      var connectTimeout = pool.__adamantNativeConnectTimeout;
+
+      if (connectTimeout == null) {
+        connectTimeout = nativeConnectTimeoutSeconds(
+            pool,
+            pool.options && pool.options.connectionTimeoutMillis
+        );
+      }
+
+      if (client && client.connectionParameters) {
+        client.connectionParameters.connect_timeout = connectTimeout;
+      }
+
+      return client;
+    };
+    pool.Client.prototype = OriginalClient.prototype;
+  }
 
   pool.newClient = function (pendingItem) {
     var savedTimeout = this.options.connectionTimeoutMillis;
 
+    this.__adamantNativeConnectTimeout = nativeConnectTimeoutSeconds(this, savedTimeout);
     this.options.connectionTimeoutMillis = 0;
 
     try {
       return originalNewClient.call(this, pendingItem);
     } finally {
       this.options.connectionTimeoutMillis = savedTimeout;
+      this.__adamantNativeConnectTimeout = null;
     }
   };
   pool.__adamantNativeConnectProtected = true;

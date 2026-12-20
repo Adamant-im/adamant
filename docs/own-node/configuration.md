@@ -575,7 +575,7 @@ When encrypted secrets are configured, the node starts, syncs, serves APIs, exch
 
 The operator password is deliberately **not** accepted via command-line arguments or environment variables, because those can be exposed to other local processes.
 
-- `forging status`: Prints lock state (`loading`, `disabled`, `locked`, `partial`, or `unlocked`), delegate counts, the time of the last completed forging iteration, and the address and public key of each encrypted delegate and loaded plaintext delegate. While loading or rebuilding, the state is `loading`. A stalled loop stays `unlocked` and logs `Forging loop has not completed an iteration`.
+- `forging status`: Prints lock state (`loading`, `disabled`, `locked`, `partial`, or `unlocked`), delegate counts, the time of the last finished forging iteration, and the address and public key of each encrypted delegate and loaded plaintext delegate. The last finished iteration is recorded even when that iteration logged an error, because the field reports loop liveness. While loading or rebuilding, the state is `loading`. A stalled loop stays `unlocked` and logs `Forging loop has not completed an iteration`.
 - `forging unlock`: Prompts for the operator password and atomically loads all valid encrypted delegates. If any encrypted entry fails decryption, the unlock fails and no partial batch is kept. Works while `loading` (forging starts once the chain is ready). Plaintext delegates keep forging during async scrypt key derivation.
 - `forging lock`: Clears only keypairs unlocked from encrypted entries; delegates also configured in plaintext remain loaded.
 
@@ -598,7 +598,7 @@ npm run adm-node -- forging status --json --timeout 2000
 Prints one JSON line without delegate addresses or public keys:
 
 ```json
-{"state":"locked","encrypted":3,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0}
+{"state":"locked","encrypted":3,"encryptedLoaded":0,"plaintext":0,"invalidEncrypted":0,"loadedKeypairs":0,"lastForgeCompletedAt":null,"forgeIterationStartedAt":null}
 ```
 
 Because every planned or unattended restart leaves encrypted delegates locked, lock-state monitoring is strongly recommended. See [Monitoring](./monitoring.md) for the complete Zabbix integration guide (`tools/zabbix/`).

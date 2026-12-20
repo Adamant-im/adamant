@@ -102,6 +102,27 @@ describe('blocks', function () {
     });
   });
 
+  describe('isActive', () => {
+    afterEach(() => {
+      while (blocks.isActive.get()) {
+        blocks.isActive.set(false);
+      }
+    });
+
+    it('stays true until every overlapping block mutation finishes', () => {
+      blocks.isActive.set(true);
+      blocks.isActive.set(true);
+
+      expect(blocks.isActive.get()).to.equal(true);
+
+      blocks.isActive.set(false);
+      expect(blocks.isActive.get()).to.equal(true);
+
+      blocks.isActive.set(false);
+      expect(blocks.isActive.get()).to.equal(false);
+    });
+  });
+
   describe('getBlockProgressLogger', function () {
     it('should logs correctly', function () {
       var tracker = blocks.utils.getBlockProgressLogger(5, 2, '');

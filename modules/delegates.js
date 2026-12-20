@@ -1355,7 +1355,9 @@ Delegates.prototype.onBlockchainReady = function () {
     }
 
     jobsQueue.register('delegatesNextForge', nextForge, 1000);
-    __private.startForgeWatchdog();
+    if (!__private.shuttingDown) {
+      __private.startForgeWatchdog();
+    }
   });
 };
 
@@ -1371,6 +1373,10 @@ __private.startForgeWatchdog = function () {
 
   __private.forgeWatchdog = setInterval(function () {
     if (!__private.forgingReady || __private.shuttingDown) {
+      return;
+    }
+
+    if (modules.loader && typeof modules.loader.syncing === 'function' && modules.loader.syncing()) {
       return;
     }
 

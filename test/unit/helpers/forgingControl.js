@@ -524,7 +524,9 @@ describe('forgingControl', () => {
             encryptedLoaded: 0,
             plaintext: 0,
             invalidEncrypted: 0,
-            loadedKeypairs: 0
+            loadedKeypairs: 0,
+            lastForgeCompletedAt: null,
+            forgeIterationStartedAt: null
           });
         });
 
