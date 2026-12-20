@@ -10,6 +10,8 @@ const UnconfirmedWriteError = require('../../helpers/unconfirmedWriteError.js');
 
 var modules, library, self, __private = {};
 
+var ROLLBACK_STALL_LOG_MS = 10000;
+
 /**
  * Initializes library.
  * @memberof module:blocks
@@ -615,83 +617,144 @@ __private.applyBlock = function (block, broadcast, cb, saveBlock) {
 
 
 /**
- * Deletes last block, undo transactions, recalculate round
+ * Records whether a rollback is waiting, reading, or mutating.
+ * The timer lives outside the block and balance queues so a stuck worker is visible.
+ * @param {object|null} state - Active rollback, or null when it has finished.
+ * @return {void}
+ */
+__private.trackRollback = function (state) {
+  if (__private.rollbackWatch && __private.rollbackWatch.timer) {
+    clearInterval(__private.rollbackWatch.timer);
+  }
+
+  if (!state) {
+    __private.rollbackWatch = null;
+    return;
+  }
+
+  state.startedAt = Date.now();
+  state.timer = setInterval(function () {
+    library.logger.error('blocks', 'Rollback has not finished', {
+      phase: state.phase,
+      blockId: state.blockId,
+      elapsedMs: Date.now() - state.startedAt,
+      balanceQueue: library.balancesSequence && typeof library.balancesSequence.count === 'function' ?
+        library.balancesSequence.count() :
+        null
+    });
+  }, ROLLBACK_STALL_LOG_MS);
+
+  if (state.timer.unref) {
+    state.timer.unref();
+  }
+
+  __private.rollbackWatch = state;
+};
+
+/**
+ * @param {string} phase - `reading`, `waiting`, or `mutating`.
+ * @return {void}
+ */
+__private.setRollbackPhase = function (phase) {
+  if (__private.rollbackWatch) {
+    __private.rollbackWatch.phase = phase;
+  }
+};
+
+/**
+ * Deletes last block, undo transactions, recalculate round.
+ * The parent block is already loaded. Balance writes stay on balancesSequence.
  *
  * @private
  * @async
  * @method popLastBlock
- * @param {block} oldLastBlock
- * @param  {Function} cb Callback function
+ * @param {block} oldLastBlock - Tip being removed.
+ * @param {block} previousBlock - Parent that becomes the new tip.
+ * @param {Function} cb Callback function
  * @return {Function} cb Callback function from params (through setImmediate)
  * @return {object}   cb.err Error
  * @return {object}   cb.obj New last block
  */
-__private.popLastBlock = function (oldLastBlock, cb) {
-  // Execute in sequence via balancesSequence
+__private.popLastBlock = function (oldLastBlock, previousBlock, cb) {
+  // The parent was already loaded. Keep balance serialization for the writes.
+  modules.blocks.isActive.set(true);
+  __private.setRollbackPhase('waiting');
   library.balancesSequence.add(function (cb) {
-    // Load previous block from full_blocks_list table
-    // TODO: Can be inefficient, need performance tests
-    modules.blocks.utils.loadBlocksPart({ id: oldLastBlock.previousBlock }, function (err, previousBlock) {
-      if (err || !previousBlock.length) {
-        return setImmediate(cb, err || 'previousBlock is null');
-      }
-      previousBlock = previousBlock[0];
+    var currentTip = modules.blocks.lastBlock.get();
 
-      // Reverse order of transactions in last blocks...
-      async.eachSeries(oldLastBlock.transactions.reverse(), function (transaction, cb) {
-        async.series([
-          function (cb) {
-            // Retrieve sender by public key
-            modules.accounts.getAccount({ publicKey: transaction.senderPublicKey }, function (err, sender) {
-              if (err) {
-                return setImmediate(cb, err);
-              }
-              // Undoing confirmed tx - refresh confirmed balance (see: logic.transaction.undo, logic.transfer.undo)
-              // WARNING: DB_WRITE
-              modules.transactions.undo(transaction, oldLastBlock, sender, cb);
-            });
-          }, function (cb) {
-            // Undoing unconfirmed tx - refresh unconfirmed balance (see: logic.transaction.undoUnconfirmed)
+    if (!currentTip || currentTip.id !== oldLastBlock.id) {
+      return setImmediate(cb, 'Rollback tip changed before mutation');
+    }
+
+    if (
+      modules.blocks.isCleaning &&
+      typeof modules.blocks.isCleaning.get === 'function' &&
+      modules.blocks.isCleaning.get() &&
+      !__private.rollbackMutating
+    ) {
+      return setImmediate(cb, 'Cleaning up');
+    }
+
+    __private.rollbackMutating = true;
+    __private.setRollbackPhase('mutating');
+
+    // Reverse order of transactions in last blocks...
+    async.eachSeries((oldLastBlock.transactions || []).slice().reverse(), function (transaction, cb) {
+      async.series([
+        function (cb) {
+          // Retrieve sender by public key
+          modules.accounts.getAccount({ publicKey: transaction.senderPublicKey }, function (err, sender) {
+            if (err) {
+              return setImmediate(cb, err);
+            }
+            // Undoing confirmed tx - refresh confirmed balance (see: logic.transaction.undo, logic.transfer.undo)
             // WARNING: DB_WRITE
-            modules.transactions.undoUnconfirmed(transaction, cb);
-          }, function (cb) {
-            return setImmediate(cb);
-          }
-        ], cb);
-      }, function (err) {
+            modules.transactions.undo(transaction, oldLastBlock, sender, cb);
+          });
+        }, function (cb) {
+          // Undoing unconfirmed tx - refresh unconfirmed balance (see: logic.transaction.undoUnconfirmed)
+          // WARNING: DB_WRITE
+          modules.transactions.undoUnconfirmed(transaction, cb);
+        }, function (cb) {
+          return setImmediate(cb);
+        }
+      ], cb);
+    }, function (err) {
+      if (err) {
+        // Fatal error, memory tables will be inconsistent
+        library.logger.error('transactions', 'Failed to undo transactions', err);
+
+        return process.exit(0);
+      }
+
+      // Perform backward tick on rounds
+      // WARNING: DB_WRITE
+      modules.rounds.backwardTick(oldLastBlock, previousBlock, function (err) {
         if (err) {
           // Fatal error, memory tables will be inconsistent
-          library.logger.error('transactions', 'Failed to undo transactions', err);
+          library.logger.error('transactions', 'Failed to perform backwards tick', err);
 
           return process.exit(0);
         }
 
-        // Perform backward tick on rounds
-        // WARNING: DB_WRITE
-        modules.rounds.backwardTick(oldLastBlock, previousBlock, function (err) {
+        // Delete last block from blockchain
+        // WARNING: Db_WRITE
+        self.deleteBlock(oldLastBlock.id, function (err) {
           if (err) {
             // Fatal error, memory tables will be inconsistent
-            library.logger.error('transactions', 'Failed to perform backwards tick', err);
+            library.logger.error('blocks', 'Failed to delete block', err);
 
             return process.exit(0);
           }
 
-          // Delete last block from blockchain
-          // WARNING: Db_WRITE
-          self.deleteBlock(oldLastBlock.id, function (err) {
-            if (err) {
-              // Fatal error, memory tables will be inconsistent
-              library.logger.error('blocks', 'Failed to delete block', err);
-
-              return process.exit(0);
-            }
-
-            return setImmediate(cb, null, previousBlock);
-          });
+          return setImmediate(cb, null, previousBlock);
         });
       });
     });
-  }, cb);
+  }, function (err, newLastBlock) {
+    __private.rollbackMutating = false;
+    return setImmediate(cb, err, newLastBlock);
+  });
 };
 
 /**
@@ -713,6 +776,40 @@ Chain.prototype.deleteLastBlock = function (cb) {
     return setImmediate(cb, 'Cannot delete genesis block');
   }
 
+  modules.blocks.isActive.set(true);
+  __private.trackRollback({
+    phase: 'reading',
+    blockId: lastBlock.id
+  });
+
+  modules.blocks.utils.loadBlockById(lastBlock.previousBlock, function (readErr, previousBlock) {
+    if (readErr || !previousBlock) {
+      modules.blocks.isActive.set(false);
+      __private.trackRollback(null);
+      library.logger.error('blocks', 'Rollback stopped before the first write', readErr || 'previousBlock is null');
+      return setImmediate(cb, readErr || 'previousBlock is null');
+    }
+
+    var currentTip = modules.blocks.lastBlock.get();
+
+    if (!currentTip || currentTip.id !== lastBlock.id) {
+      modules.blocks.isActive.set(false);
+      __private.trackRollback(null);
+      return setImmediate(cb, 'Rollback tip changed before mutation');
+    }
+
+    __private.deleteLoadedTip(lastBlock, previousBlock, cb);
+  });
+};
+
+/**
+ * Undoes a tip whose parent has already been loaded.
+ * @param {object} lastBlock - Tip being removed.
+ * @param {object} previousBlock - Parent that becomes the new tip.
+ * @param {Function} cb - Callback.
+ * @return {void}
+ */
+__private.deleteLoadedTip = function (lastBlock, previousBlock, cb) {
   var balanceBatchStarted = false;
   if (
     library.clientWs &&
@@ -732,7 +829,7 @@ Chain.prototype.deleteLastBlock = function (cb) {
   }
 
   // Delete last block, replace last block with previous block, undo things
-  __private.popLastBlock(lastBlock, function (err, newLastBlock) {
+  __private.popLastBlock(lastBlock, previousBlock, function (err, newLastBlock) {
     if (balanceBatchStarted) {
       try {
         library.clientWs.endBalanceBatch(!err);
@@ -751,6 +848,8 @@ Chain.prototype.deleteLastBlock = function (cb) {
       // Replace last block with previous
       lastBlock = modules.blocks.lastBlock.set(newLastBlock);
     }
+    modules.blocks.isActive.set(false);
+    __private.trackRollback(null);
     return setImmediate(cb, err, lastBlock);
   });
 };

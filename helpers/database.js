@@ -173,6 +173,12 @@ function Migrator (pgp, db, logger) {
 // Fail a new TCP connect that never completes instead of occupying a pool slot
 // until the process is restarted. libpq derives connect_timeout from this value
 // in whole seconds, so it must stay at least one second.
+//
+// The native driver must not receive this value as pg-pool connectionTimeoutMillis.
+// pg-pool calls client.end() when that timer fires during connect. A native connect
+// that then succeeds throws "Must be connected to start reader" before the waiting
+// query's callback runs, which permanently stops jobs that reschedule only after
+// the query settles. libpq enforces the same limit through connect_timeout.
 var CONNECTION_TIMEOUT_MS = 10000;
 
 // TCP keepalive for the pure JavaScript driver. pg-native uses libpq, which does
@@ -298,7 +304,18 @@ function preparePoolConfig (config) {
     poolConfig.idleTimeoutMillis = poolConfig.poolIdleTimeout;
   }
 
-  if (poolConfig.connectionTimeoutMillis == null) {
+  var requestedConnectMs = poolConfig.connectionTimeoutMillis == null ?
+    CONNECTION_TIMEOUT_MS :
+    poolConfig.connectionTimeoutMillis;
+
+  if (usesNativeDriver()) {
+    // Keep pg-pool's checkout timeout. newClient is patched so this timer does
+    // not close a native client that is still connecting.
+    poolConfig.connectionTimeoutMillis = requestedConnectMs > 0 ? requestedConnectMs : 0;
+    if (poolConfig.connect_timeout == null && requestedConnectMs > 0) {
+      poolConfig.connect_timeout = Math.max(1, Math.floor(requestedConnectMs / 1000));
+    }
+  } else if (poolConfig.connectionTimeoutMillis == null) {
     poolConfig.connectionTimeoutMillis = CONNECTION_TIMEOUT_MS;
   }
 
@@ -313,6 +330,42 @@ function preparePoolConfig (config) {
   delete poolConfig.query_timeout;
 
   return poolConfig;
+}
+
+/**
+ * True when pg-promise is configured to use the native libpq driver.
+ * @return {boolean}
+ */
+function usesNativeDriver () {
+  return process.env.PG_NATIVE !== 'false';
+}
+
+/**
+ * Stops pg-pool from ending a native client that is still connecting.
+ * Checkout of an idle or busy client still uses connectionTimeoutMillis.
+ * libpq enforces the connect deadline through connect_timeout.
+ * @param {object} pool
+ * @return {void}
+ */
+function protectNativeConnect (pool) {
+  if (!pool || typeof pool.newClient !== 'function' || pool.__adamantNativeConnectProtected) {
+    return;
+  }
+
+  var originalNewClient = pool.newClient;
+
+  pool.newClient = function (pendingItem) {
+    var savedTimeout = this.options.connectionTimeoutMillis;
+
+    this.options.connectionTimeoutMillis = 0;
+
+    try {
+      return originalNewClient.call(this, pendingItem);
+    } finally {
+      this.options.connectionTimeoutMillis = savedTimeout;
+    }
+  };
+  pool.__adamantNativeConnectProtected = true;
 }
 
 /**
@@ -382,6 +435,10 @@ module.exports.connect = function (config, logger, cb) {
   var poolConfig = preparePoolConfig(config);
   var db = pgp(poolConfig);
 
+  if (usesNativeDriver()) {
+    protectNativeConnect(db.$pool);
+  }
+
   // pg-promise already listens so an idle-client error is not an uncaught
   // exception. This listener records the drop; the pool has removed the client
   // before the event, and the next checkout opens a new connection.
@@ -415,3 +472,5 @@ module.exports.isLostConnectionError = isLostConnectionError;
 module.exports.markLostClient = markLostClient;
 module.exports.preparePoolConfig = preparePoolConfig;
 module.exports.enableQueryTimeout = enableQueryTimeout;
+module.exports.usesNativeDriver = usesNativeDriver;
+module.exports.protectNativeConnect = protectNativeConnect;

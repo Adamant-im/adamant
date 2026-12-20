@@ -35,3 +35,63 @@ describe('blocks utils - loadBlocksData query rejection', function () {
     });
   });
 });
+
+describe('blocks utils - loadBlockById', function () {
+  let utils;
+  let logger;
+  let db;
+  let dbSequence;
+  let blockLogic;
+
+  beforeEach(function () {
+    logger = { trace: sinon.spy(), debug: sinon.spy(), error: sinon.spy(), info: sinon.spy() };
+    db = { query: sinon.stub() };
+    dbSequence = {
+      add: sinon.spy(function () {
+        throw new Error('parent lookup must not use dbSequence');
+      })
+    };
+    blockLogic = {
+      dbRead: function (row) {
+        return row && row.b_id ? { id: row.b_id, height: row.b_height, transactions: [] } : null;
+      }
+    };
+    utils = new Utils(logger, blockLogic, { dbRead: function () { return null; } }, db, dbSequence, { block: { id: 'genesis' } });
+  });
+
+  afterEach(function () {
+    sinon.restore();
+  });
+
+  it('loads the parent without waiting for dbSequence', function (done) {
+    db.query.resolves([{ b_id: 'parent', b_height: 4 }]);
+
+    utils.loadBlockById('parent', function (err, block) {
+      expect(err).to.equal(null);
+      expect(block.id).to.equal('parent');
+      expect(dbSequence.add.called).to.equal(false);
+      done();
+    });
+  });
+
+  it('ignores a late completion after the read timed out', function (done) {
+    this.timeout(5000);
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let resolveQuery;
+    db.query.returns(new Promise(function (resolve) {
+      resolveQuery = resolve;
+    }));
+
+    utils.loadBlockById('parent', function (err, block) {
+      expect(err).to.equal('Parent block read timed out');
+      expect(block).to.equal(undefined);
+      resolveQuery([{ b_id: 'parent', b_height: 4 }]);
+      setImmediate(function () {
+        clock.restore();
+        done();
+      });
+    });
+
+    clock.tick(Utils.PARENT_READ_TIMEOUT_MS);
+  });
+});

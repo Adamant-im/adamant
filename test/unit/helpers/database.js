@@ -82,6 +82,9 @@ describe('helpers/database', () => {
       expect(prepared.poolSize).to.equal(undefined);
       expect(prepared.idleTimeoutMillis).to.equal(30000);
       expect(prepared.connectionTimeoutMillis).to.equal(database.CONNECTION_TIMEOUT_MS);
+      if (database.usesNativeDriver()) {
+        expect(prepared.connect_timeout).to.equal(Math.floor(database.CONNECTION_TIMEOUT_MS / 1000));
+      }
       expect(prepared.keepAlive).to.equal(true);
       expect(prepared.keepAliveInitialDelayMillis).to.equal(database.KEEPALIVE_INITIAL_DELAY_MS);
       expect(prepared.query_timeout).to.equal(undefined);
@@ -99,6 +102,9 @@ describe('helpers/database', () => {
       });
 
       expect(prepared.connectionTimeoutMillis).to.equal(2500);
+      if (database.usesNativeDriver()) {
+        expect(prepared.connect_timeout).to.equal(2);
+      }
       expect(prepared.keepAlive).to.equal(false);
       expect(prepared.keepAliveInitialDelayMillis).to.equal(1500);
       expect(prepared.query_timeout).to.equal(undefined);
@@ -137,6 +143,10 @@ describe('helpers/database', () => {
 
       expect(db.$pool.options.query_timeout).to.equal(database.QUERY_TIMEOUT_MS);
       expect(db.$pool.options.connectionTimeoutMillis).to.equal(database.CONNECTION_TIMEOUT_MS);
+      if (database.usesNativeDriver()) {
+        expect(db.$pool.options.connect_timeout).to.equal(Math.floor(database.CONNECTION_TIMEOUT_MS / 1000));
+        expect(db.$pool.__adamantNativeConnectProtected).to.equal(true);
+      }
       expect(db.$pool.options.keepAlive).to.equal(true);
       expect(db.$pool.listenerCount('error')).to.be.at.least(1);
 
@@ -270,3 +280,81 @@ function delay (ms) {
     setTimeout(resolve, ms);
   });
 }
+
+describe('native connection timeout', function () {
+  before(function () {
+    if (!database.usesNativeDriver()) {
+      this.skip();
+    }
+  });
+
+  it('settles a query whose native connect finishes after the pool timer', function (done) {
+    this.timeout(20000);
+
+    const net = require('net');
+    const domain = require('domain');
+    const pgp = require('pg-promise')({ pgNative: true });
+    const proxy = net.createServer(function (client) {
+      client.pause();
+      client.on('error', function () {});
+      setTimeout(function () {
+        const server = net.connect(5432, '127.0.0.1');
+
+        server.on('error', function () {
+          client.destroy();
+        });
+        client.on('close', function () {
+          server.destroy();
+        });
+        server.on('close', function () {
+          client.destroy();
+        });
+        client.pipe(server).pipe(client);
+      }, 1300);
+    });
+
+    proxy.listen(0, '127.0.0.1', function () {
+      const db = pgp(database.preparePoolConfig({
+        host: '127.0.0.1',
+        port: proxy.address().port,
+        database: 'adamant_test',
+        user: 'adamanttest',
+        password: 'password',
+        poolSize: 20,
+        connectionTimeoutMillis: 2000
+      }));
+
+      database.protectNativeConnect(db.$pool);
+      database.enableQueryTimeout(db.$pool, 3000);
+
+      for (let i = 0; i < 10; i++) {
+        const other = domain.create();
+
+        other.on('error', function () {});
+        other.run(function () {
+          db.query('SELECT 1').catch(function () {});
+        });
+      }
+
+      const request = domain.create();
+      let settled = false;
+
+      request.on('error', function () {});
+      request.run(function () {
+        db.query('SELECT 1').then(function () {
+          settled = true;
+        }, function () {
+          settled = true;
+        });
+      });
+
+      setTimeout(function () {
+        proxy.close();
+        db.$pool.end().catch(function () {}).finally(function () {
+          expect(settled).to.equal(true);
+          done();
+        });
+      }, 8000);
+    });
+  });
+});
