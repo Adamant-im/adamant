@@ -122,6 +122,26 @@ function fetchNodePeers (apiUrl, timeoutMs) {
 function fetchNodeJson (apiUrl, endpoint, timeoutMs) {
   return new Promise(function (resolve) {
     const statusUrl = new URL(endpoint, apiUrl);
+    let settled = false;
+
+    function settle (result) {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      resolve(result);
+    }
+
+    function settleUnavailable (statusCode, errorMessage) {
+      settle({
+        ok: false,
+        statusCode: statusCode,
+        body: null,
+        payload: null,
+        error: errorMessage
+      });
+    }
 
     const transport = statusUrl.protocol === 'https:' ? https : http;
     const request = transport.get(statusUrl, function (response) {
@@ -132,13 +152,14 @@ function fetchNodeJson (apiUrl, endpoint, timeoutMs) {
       });
 
       response.on('error', function (error) {
-        resolve({
-          ok: false,
-          statusCode: response.statusCode,
-          body: null,
-          payload: null,
-          error: error.message
-        });
+        settleUnavailable(response.statusCode, error.message);
+      });
+
+      response.on('close', function () {
+        // A destroyed response can close without `end`. Keep the first settlement if timeout already won.
+        if (!response.complete) {
+          settleUnavailable(response.statusCode, 'aborted');
+        }
       });
 
       response.on('end', function () {
@@ -148,7 +169,7 @@ function fetchNodeJson (apiUrl, endpoint, timeoutMs) {
           const parsedBody = JSON.parse(body);
           const payload = extractNodeStatusPayload(parsedBody);
 
-          resolve({
+          settle({
             ok: response.statusCode >= 200 && response.statusCode < 300 && parsedBody.success !== false,
             statusCode: response.statusCode,
             body: parsedBody,
@@ -156,13 +177,7 @@ function fetchNodeJson (apiUrl, endpoint, timeoutMs) {
             error: parsedBody.error || null
           });
         } catch (error) {
-          resolve({
-            ok: false,
-            statusCode: response.statusCode,
-            body: null,
-            payload: null,
-            error: 'Invalid JSON response: ' + error.message
-          });
+          settleUnavailable(response.statusCode, 'Invalid JSON response: ' + error.message);
         }
       });
     });
@@ -173,13 +188,7 @@ function fetchNodeJson (apiUrl, endpoint, timeoutMs) {
     });
 
     request.on('error', function (error) {
-      resolve({
-        ok: false,
-        statusCode: null,
-        body: null,
-        payload: null,
-        error: error.message
-      });
+      settleUnavailable(null, error.message);
     });
   });
 }
