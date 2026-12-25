@@ -52,7 +52,7 @@
   "license": "GPL-3.0",
   "dependencies": {
     "async": "=3.2.6",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "bignumber.js": "=11.1.5",
     "bitcore-mnemonic": "=10.10.7",
     "body-parser": "=2.4.0",
